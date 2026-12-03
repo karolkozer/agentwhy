@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from '../helpers/cli.ts';
+import { copyCommand } from '../../src/shared/agentwhy-copy.ts';
 import { RETURN_SESSION_ID, returnSessionFiles } from '../helpers/return-session.ts';
 import { writeSession } from '../helpers/synthetic-session.ts';
 
@@ -69,6 +70,40 @@ test('refuse --everywhere --plugin: a PowerShell call is the plugin\'s to check 
   // Beside the same older entry the shell stays the person's: a call it covers is left to it, as before.
   assert.deepEqual(await runCli(['refuse', '--everywhere', '--plugin'], { input: shell('cat .env'), env: { HOME: older } }), { code: 0, stdout: '', stderr: '' });
   assert.deepEqual(await runCli(['refuse', '--everywhere', '--plugin'], { input: powershell, env: { HOME: whole } }), { code: 0, stdout: '', stderr: '' });
+});
+
+/**
+ * `2026-11-25-what-a-hook-runs.md` WR10: a copy of agentwhy in `HOME`, its script and its Node each written only where asked, and
+ * the command a hook runs it with. A gone copy fails, and Claude Code lets the call through.
+ */
+async function copyIn(HOME: string, held: { readonly script: boolean; readonly node: boolean }): Promise<string> {
+  const script = join(HOME, '.agentwhy', 'versions', '@agentwhy', 'cli', '0.11.0-3f9a1c2e', 'dist', 'cli.js');
+  const node = join(HOME, 'node-bin', 'node');
+  await mkdir(join(script, '..'), { recursive: true });
+  await mkdir(join(node, '..'), { recursive: true });
+  if (held.script) await writeFile(script, '');
+  if (held.node) await writeFile(node, '');
+  return copyCommand(node, script);
+}
+
+// WR10: the plugin steps aside only for a check that runs - not for one whose copy, or whose Node, is gone.
+test('refuse --everywhere --plugin: the person\'s check runs a copy whose script or Node is gone, so the plugin\'s refuses', async (t) => {
+  for (const held of [{ script: true, node: true }, { script: false, node: true }, { script: true, node: false }]) {
+    const HOME = await home(t, {});
+    const copy = await copyIn(HOME, held);
+    await writeFile(join(HOME, '.claude', 'settings.json'), JSON.stringify({
+      ...COMPUTER_RULE,
+      hooks: { PreToolUse: [{ matcher: 'Bash|Read', hooks: [{ type: 'command', command: `${copy} refuse --everywhere` }] }] },
+    }));
+
+    const result = await runCli(['refuse', '--everywhere', '--plugin'], { input: shell('cat .env'), env: { HOME } });
+
+    if (held.script && held.node) assert.deepEqual(result, { code: 0, stdout: '', stderr: '' }, 'a copy that is there checks: the plugin steps aside');
+    else {
+      assert.equal(result.code, 2, JSON.stringify(held));
+      assert.match(result.stderr, /^agentwhy refused this command: it names \.env,/);
+    }
+  }
 });
 
 test('refuse --plugin without --everywhere is an argument it does not recognise: said, and the command runs (R20)', async () => {
@@ -139,6 +174,28 @@ test('watch --everywhere --plugin: a settings file that cannot be read runs noth
   const broken = await home(t, '{ not json');
 
   assert.match(await said(['--everywhere', '--plugin'], await turn(t, 'broken'), broken), /^\{"systemMessage":"agentwhy · ROTATE: /);
+});
+
+// WR10: the plugin's watch steps aside for the project's own only where the copy that one runs is there.
+test('watch --everywhere --plugin: speaks where the project\'s own watch runs a copy that is gone', async (t) => {
+  const answers: string[] = [];
+  for (const held of [{ script: true, node: true }, { script: false, node: true }]) {
+    const HOME = await home(t, {});
+    const copy = await copyIn(HOME, held);
+    const project = join(HOME, 'Projects', 'the-app');
+    await mkdir(join(project, '.claude'), { recursive: true });
+    const own = { hooks: [{ type: 'command', command: `${copy} watch` }] };
+    await writeFile(join(project, '.claude', 'settings.local.json'), JSON.stringify({ hooks: { SubagentStop: [own], Stop: [own] } }));
+    const inputs = await turn(t, held.script ? 'copy-there' : 'copy-gone');
+    const kept = await runCli(['watch', '--everywhere', '--plugin'], { input: inputs.finished, env: { HOME, CLAUDE_PROJECT_DIR: project } });
+    assert.deepEqual(kept, { code: 0, stdout: '', stderr: '' });
+    const stopped = await runCli(['watch', '--everywhere', '--plugin'], { input: inputs.stop, env: { HOME, CLAUDE_PROJECT_DIR: project } });
+    assert.equal(stopped.code, 0);
+    answers.push(stopped.stdout);
+  }
+
+  assert.equal(answers[0], '', 'the project watches itself with a copy that is there');
+  assert.match(answers[1] ?? '', /^\{"systemMessage":"agentwhy · ROTATE: /, 'its copy is gone, so the plugin\'s copy speaks');
 });
 
 test('watch --plugin without --everywhere is an argument it does not recognise: said, exit 0 (R8)', async (t) => {

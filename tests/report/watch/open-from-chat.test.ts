@@ -12,6 +12,7 @@ import { KeyMessageCheck } from '../../../src/message-check/key-message-check.ts
 import { OPEN_FROM_CHAT_SINCE, type OpenAsk } from '../../../src/open-from-chat/open-from-chat.ts';
 import { NodeFileSystem } from '../../../src/infrastructure/node-file-system.ts';
 import { writeSession } from '../../helpers/synthetic-session.ts';
+import { fixedInvocation } from '../../helpers/fixed-invocation.ts';
 
 // `2026-11-24-open-agentwhy-from-the-chat.md` RO2-RO4: one more question on the message's way in.
 const files = new NodeFileSystem();
@@ -51,7 +52,7 @@ async function sent(world: World): Promise<{ readonly output: string; readonly a
     home,
     preferencesPath: join(home, 'notices.json'),
     store: { remember: async () => undefined, take: async () => [] } as never,
-    invocation: { find: async () => 'agentwhy', version: async () => undefined },
+    invocation: fixedInvocation('agentwhy'),
     messages: new KeyMessageCheck({
       envBlocked: async () => false,
       memory: { keep: async () => undefined, take: async () => { const kept = note; note = undefined; return kept; }, wentBefore: async () => true, markWent: async () => undefined },
@@ -82,6 +83,13 @@ test('RO4: the project Claude Code names wins over the folder the message was wr
 test('any other message goes on with nothing said', async (t) => {
   const project = await setUp(t);
   assert.deepEqual(await sent({ prompt: 'open agentwhy and fix the bug', cwd: project, entryPoint: 'cli' }), { output: '', asked: [] });
+});
+
+test('UF2: *update agentwhy* is no request for the page: where nothing fetches, nothing opens either', async (t) => {
+  const project = await setUp(t, pinned('0.9.0'));
+  for (const options of [{}, { everywhere: true }]) {
+    assert.deepEqual(await sent({ prompt: 'update agentwhy', cwd: project, entryPoint: 'cli', options }), { output: '', asked: [] }, JSON.stringify(options));
+  }
 });
 
 test('RO3: nothing is opened where no person is, or nobody is known to be', async (t) => {

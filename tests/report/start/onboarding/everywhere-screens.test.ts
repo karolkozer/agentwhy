@@ -89,10 +89,11 @@ test('GD13: a computer without Codex is told Claude Code alone, on the fork, in 
   assert.match(english(dialog(html)), /This holds in every project on this computer, in Claude Code\./);
 });
 
+// HF1: the one `.claude` place a row shows is Claude Code's login file, which is no settings file.
 test('GD13: no page of the path names a settings file', () => {
   const html = page();
-  for (const name of ['scope', 'everywhere', 'everywhere-done']) assert.doesNotMatch(english(screen(html, name)), /settings\.json|\.claude|\.agentwhy|private-files/, name);
-  assert.doesNotMatch(english(dialog(html)), /settings\.json|\.claude|\.agentwhy/);
+  for (const name of ['scope', 'everywhere', 'everywhere-done']) assert.doesNotMatch(english(screen(html, name)), /settings\.json|\.claude(?!\/\.credentials\.json)|\.agentwhy|private-files/, name);
+  assert.doesNotMatch(english(dialog(html)), /settings\.json|\.claude(?!\/\.credentials\.json)|\.agentwhy/);
 });
 
 // G9, GD14, drawn as step 3 draws its list (the maintainer, 2026-10-06): the same heads and parts; what is here in, on
@@ -141,7 +142,7 @@ test('GD14: the list is step 3\u2019s - its heads, and each row\u2019s mark, nam
   // Here first, then the person's own, then what is folded - and one line says how many are folded.
   const order = [...step.matchAll(/data-ob-ev-pattern="([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(order.slice(0, 5), ['~/.ssh/**', '~/.aws/**', '~/.config/gh/**', '~/.kube/**', '**/ledger.csv']);
-  assert.match(english(step), /6 more, for tools not on this computer · Show/, 'Kubernetes is tracked, so it is shown, not folded');
+  assert.match(english(step), /18 more, not on this computer · Show/, 'Kubernetes is tracked, so it is shown, not folded');
 });
 
 test('GD14: on Windows the rows name the places Windows keeps them', () => {
@@ -403,4 +404,21 @@ test('RO9: the computer’s Done says how to come back, as the project’s does'
   const html = page({ everywhere: everywhere({}) });
   const done = html.slice(html.indexOf('data-ob-screen="everywhere-done"'));
   assert.equal(done.slice(0, done.indexOf('</section>')).match(/data-ob-back="/g)?.length, 4);
+  // UF9, UFD10: never update agentwhy - on the computer's own page the phrase reaches no new version.
+  assert.doesNotMatch(done.slice(0, done.indexOf('</section>')), /data-ob-back-update|update\u00a0agentwhy|zaktualizuj|aktualisiere/);
+});
+
+test('HFD3: a history row that is here and not held is drawn in, on Track', () => {
+  const html = page({ everywhere: everywhere({ rows: globalDefaults('darwin').map((row) => ({ ...row, present: row.id === 'zsh-history' })) }) });
+  const row = rowOf(html, '~/.zsh_history');
+  assert.match(row, /^<li class="ob-rule ob-rule-is-tell ob-ev-row ob-ev-on"/);
+  assert.match(row, /ob-mode-is-tell/);
+});
+
+test('HFD3: what the computer holds wins over where a row starts', () => {
+  const html = page({ everywhere: everywhere({ rows: globalDefaults('darwin').map((row) => ({ ...row, present: row.id === 'zsh-history' })), blocked: ['~/.zsh_history'], told: [] }) });
+  const row = rowOf(html, '~/.zsh_history');
+  assert.match(row, /ob-rule-is-block/);
+  assert.match(row, /ob-ev-held/);
+  assert.match(english(row), /Already blocked in every project/);
 });

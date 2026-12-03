@@ -44,7 +44,7 @@ export async function refuseProjectAbove(files: FileReader, folder: string, home
       for (const file of [SETTINGS_FILES.local, SETTINGS_FILES.shared]) {
         const settingsPath = join(at, SETTINGS_FILES.directory, file);
         const settings = parseJsonObject((await textOrUndefined(files, settingsPath)) ?? '');
-        const command = settings === undefined ? undefined : refuseCommandIn(settings);
+        const command = settings === undefined ? undefined : refuseCommandIn(settings, walk.invocations);
         if (command !== undefined) return answer({ project: at, settingsPath, command });
       }
     }
@@ -68,6 +68,12 @@ export interface ProjectWalk {
    * found one. Asked only by a report's walks (WFD1); absent, every folder's settings are opened.
    */
   readonly mayHold?: (folder: string, entry: string) => Promise<boolean>;
+  /**
+   * `2026-11-26-a-check-that-names-no-agentwhy.md` NA1: the invocations the computer's own checks run (`ownInvocations`) - a
+   * project whose `refuse` runs one is a project, whatever its command calls agentwhy. Absent: a command naming agentwhy alone.
+   * A `seen` map is kept to one value of it.
+   */
+  readonly invocations?: readonly string[];
 }
 
 const PROJECT_DIR = /^\$(?:\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR)/;

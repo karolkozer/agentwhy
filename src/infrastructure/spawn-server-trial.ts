@@ -19,11 +19,12 @@ export class SpawnServerTrial implements ServerTrial {
     this.#environment = environment;
   }
 
-  run({ run, folder, timeoutMs }: ServerTrialRun): Promise<ServerTrialOutcome> {
+  run({ run, env, folder, timeoutMs }: ServerTrialRun): Promise<ServerTrialOutcome> {
     return new Promise((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const child = spawn(run[0] ?? '', run.slice(1), { cwd: folder, env: { ...this.#environment }, stdio: ['pipe', 'pipe', 'pipe'] });
+      // The table's `env` over this process's, as Codex sets it over its own (WR12: `NODE_OPTIONS` cleared for a copy).
+      const child = spawn(run[0] ?? '', run.slice(1), { cwd: folder, env: { ...this.#environment, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
       const done = (outcome: ServerTrialOutcome): void => {
         if (settled) return;
         settled = true;

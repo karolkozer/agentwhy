@@ -157,15 +157,16 @@ function handedListings(parsed: ReturnType<typeof simpleCommandsIn>): (Recursive
     while (parsed[after]?.fed === true && PIPE_FILTERS.has(parsed[after]?.program ?? '')) after += 1;
     const next = parsed[after];
     const piped = next?.fed === true && !(next.substituted === true && simple.substituted !== true);
-    const byExec = simple.program === 'find' && execProgram(simple.args) !== undefined && !NAMES_ONLY.has(execProgram(simple.args) ?? '');
+    // Every clause counts: `-exec true {} ';' -exec cat {} ';'` opens each name in its second (FW6's second review).
+    const opening = simple.program === 'find' ? execClauses(simple.args).filter(({ program }) => program !== undefined && !NAMES_ONLY.has(program)) : [];
+    const byExec = opening.length > 0;
     const bySubstitution = simple.substituted === true && someOpens;
     const byXargs = piped && next.program === 'xargs' && !NAMES_ONLY.has(xargsProgram(next.args) ?? 'echo');
     const byRead = piped && next.program === 'read' && parsed.some((_, later) => later > after && opens(later));
     if (!(byExec || bySubstitution || byXargs || byRead)) continue;
     // Whether what opens the names prints their text, so a report reads each listed name as a file read (FN17).
-    const execArgs = simple.args.slice(simple.args.findIndex((arg) => ['-exec', '-execdir', '-ok', '-okdir'].includes(arg)) + 2);
     const xargsArgs = next?.args ?? [];
-    const prints = (byExec && printing(execProgram(simple.args), execArgs)) ||
+    const prints = opening.some(({ program, args }) => printing(program, args)) ||
       (byXargs && printing(xargsProgram(xargsArgs), xargsArgs.slice(xargsArgs.indexOf(xargsProgram(xargsArgs) ?? '') + 1))) ||
       ((bySubstitution || byRead) && openersPrint);
     handed.push({ ...listing, at, prints });
@@ -507,8 +508,7 @@ export function namesEachItPrints(command: string): boolean {
     if (fed === true && PIPE_FILTERS.has(program)) return true;
     if (program === 'ls' || (program === 'rg' && args.includes('--files'))) return true;
     if (program === 'find') {
-      const exec = execProgram(args);
-      return !args.some((arg) => FIND_ACTS.has(arg)) && (exec === undefined || SHELLS_RUNNING_CODE.has(exec));
+      return !args.some((arg) => FIND_ACTS.has(arg)) && execClauses(args).every(({ program }) => SHELLS_RUNNING_CODE.has(program ?? ''));
     }
     if (program === 'xargs') return SHELLS_RUNNING_CODE.has(xargsProgram(args) ?? '');
     return onlyNamesAndPrints(simple, tokens);
@@ -605,20 +605,100 @@ const PIPE_FILTERS = new Set(['grep', 'egrep', 'fgrep', 'sort', 'uniq', 'head', 
 /** The words of a loop around what opens a name: they run nothing of their own. */
 const LOOP_WORDS = new Set(['for', 'select', 'read', 'done', 'xargs', 'cd']);
 
+/** `find`'s operators that make a test one of several. */
+const FIND_BRANCHES = new Set(['-o', '-or', ',', '(', ')', '\\(', '\\)']);
+
+/** The actions that run a program on each name. */
+const FIND_EXECS = new Set(['-exec', '-execdir', '-ok', '-okdir']);
+
+/**
+ * `find`'s actions: each does its work on every file that reaches it, whatever a test after it says. Not
+ * `command-line.ts`'s `FIND_ACTIONS`, which holds only what a `find` does beyond listing.
+ */
+const FIND_PER_FILE_ACTIONS = new Set([
+  ...FIND_EXECS, '-print', '-print0', '-printf', '-fprint', '-fprint0', '-fprintf', '-ls', '-fls', '-delete', '-prune', '-quit',
+]);
+
+/**
+ * The places of `find`'s own words: every word but what an `-exec`, `-execdir`, `-ok` or `-okdir` hands its program, up to
+ * the `;` or the `{} +` that ends it - `-exec grep -o TODO {} +` holds grep's `-o`, never `find`'s.
+ */
+function findOwnWords(args: readonly string[]): number[] {
+  const own: number[] = [];
+  for (let at = 0; at < args.length; at += 1) {
+    own.push(at);
+    if (FIND_EXECS.has(args[at] ?? '')) at = execEnd(args, at);
+  }
+  return own;
+}
+
+/** Where the `-exec` at `at` ends: its `;`, the `+` after its `{}`, or the line's end. */
+function execEnd(args: readonly string[], at: number): number {
+  let end = at + 1;
+  while (end < args.length && args[end] !== ';' && !(args[end] === '+' && args[end - 1] === '{}')) end += 1;
+  return end;
+}
+
+/** Each `-exec`, `-execdir`, `-ok` or `-okdir` of a `find`: the program it runs and the words it hands that program. */
+function execClauses(args: readonly string[]): { readonly program: string | undefined; readonly args: readonly string[] }[] {
+  const clauses: { program: string | undefined; args: readonly string[] }[] = [];
+  for (let at = 0; at < args.length; at += 1) {
+    if (!FIND_EXECS.has(args[at] ?? '')) continue;
+    const end = execEnd(args, at);
+    clauses.push({ program: at + 1 < end ? args[at + 1] : undefined, args: args.slice(at + 2, end) });
+    at = end;
+  }
+  return clauses;
+}
+
+/**
+ * A pattern with its braces as `find` reads them: text, never alternatives. `matchesName` reads `{a,b}` as `a` or `b`,
+ * so each brace is handed over as a class holding it alone - `*.{ts,tsx}` matches only a name ending in that text. A
+ * pattern that also holds a class is returned as it is, for its caller to refuse to narrow by.
+ */
+function bracesAsText(glob: string): string {
+  return glob.includes('[') ? glob : glob.replace(/[{}]/g, (brace) => `[${brace}]`);
+}
+
+/**
+ * Whether `matchesName` holds every name `find` would for a pattern that keeps names, once its braces are read as text
+ * (`bracesAsText`): not where `find` reads a backslash as an escape (`\.env` is `.env`), where it holds a class
+ * `nameGlobToRegExp` misreads - `[[:alpha:]]`, `[]a]`, `[!]a]` - or a class beside a brace, whose brace stays unread.
+ */
+function keptAsFindReadsIt(glob: string): boolean {
+  return !glob.includes('\\') && !/\[[!^]?\]|\[[:.=]/.test(glob) && !(glob.includes('[') && /[{}]/.test(glob));
+}
+
+/** Whether `matchesName` leaves out no name `find` would print, for a pattern that leaves names out: no `[`, `{` or `\`. */
+function leftOutAsFindReadsIt(glob: string): boolean {
+  return !/[[{\\]/.test(glob);
+}
+
 /** What a lister reaches, as a search: `find`'s roots below every level, `ls`'s folders one level, `rg --files`'s roots. */
 function listingOf(program: string, args: readonly string[]): Omit<RecursiveSearch, 'at'> | undefined {
   if (program === 'find') {
     const end = args.findIndex((arg) => arg.startsWith('-') || arg === '(' || arg === '!' || arg === ')');
     const roots = (end === -1 ? args : args.slice(0, end));
-    // A name test narrows it only where nothing turns the test around: `-o`, `!`, `-not` leave every file reached.
-    const turned = args.some((arg) => ['-o', '-or', '!', '-not'].includes(arg));
-    const includes = turned ? [] : args.flatMap((arg, at) => {
+    // FW6 (FWO1): a name test narrows it only where every test must hold - no `-o`, `,` or parentheses among `find`'s own
+    // words, which leave every file reached - and only before the first action: `-exec cat {} + ! -name '.env*'` prints
+    // `.env` before the test is asked. There a test after an odd run of `!` or `-not` (`findExcludedAt`) leaves its names
+    // out, and the others keep only theirs. A pattern `matchesName` could read as holding fewer names than `find` does
+    // narrows nothing: a kept one with a backslash or a class it misreads, a left-out one with `[`, `{` or a backslash.
+    const own = findOwnWords(args);
+    const branched = own.some((at) => FIND_BRANCHES.has(args[at] ?? ''));
+    const firstAction = own.find((at) => FIND_PER_FILE_ACTIONS.has(args[at] ?? '')) ?? args.length;
+    const excluded = findExcludedAt(args);
+    const tests = branched ? [] : own.flatMap((at) => {
+      const arg = args[at];
       const value = args[at + 1];
-      if (value === undefined) return [];
-      return arg === '-name' ? [{ glob: value }] : arg === '-iname' ? [{ glob: value, caseless: true as const }] : [];
+      if (at > firstAction || value === undefined || (arg !== '-name' && arg !== '-iname')) return [];
+      return [{ test: arg === '-iname' ? { glob: value, caseless: true as const } : { glob: value }, out: excluded.has(at + 1) }];
     });
+    const kept = tests.filter(({ out }) => !out).map(({ test }) => test);
+    const includes = kept.some(({ glob }) => !keptAsFindReadsIt(glob)) ? [] : kept.map((test) => ({ ...test, glob: bracesAsText(test.glob) }));
+    const excludes = tests.filter(({ out, test }) => out && leftOutAsFindReadsIt(test.glob)).map(({ test }) => test);
     const depth = args[args.indexOf('-maxdepth') + 1];
-    return { roots: roots.length === 0 ? ['.'] : roots, includes, excludes: [], excludeDirs: [], hidden: true, ...(args.includes('-maxdepth') && depth === '1' ? { shallow: true as const } : {}) };
+    return { roots: roots.length === 0 ? ['.'] : roots, includes, excludes, excludeDirs: [], hidden: true, ...(args.includes('-maxdepth') && depth === '1' ? { shallow: true as const } : {}) };
   }
   if (program === 'ls') {
     const flags = args.filter((arg) => /^-[^-]/.test(arg)).join('');
@@ -636,10 +716,6 @@ function listingOf(program: string, args: readonly string[]): Omit<RecursiveSear
 }
 
 /** The program `find` runs on what it found: the word after `-exec`, `-execdir`, `-ok` or `-okdir`. */
-function execProgram(args: readonly string[]): string | undefined {
-  const at = args.findIndex((arg) => ['-exec', '-execdir', '-ok', '-okdir'].includes(arg));
-  return at === -1 ? undefined : args[at + 1];
-}
 
 /** The program `xargs` runs: its first word that is not one of its own options or their values. */
 function xargsProgram(args: readonly string[]): string | undefined {
@@ -1172,26 +1248,32 @@ export function foundVariables(command: string): FoundVariable[] {
  * `-printf '%h'`) or prints nothing a line could read whole (`-print0`, whose names `$(…)` runs together).
  */
 const FIND_NOT_BY_NAME = new Set([
-  '-o', '-or', ',', '(', ')', '\\(', '\\)',
-  '-exec', '-execdir', '-ok', '-okdir', '-printf', '-fprintf', '-fprint', '-fprint0', '-print0', '-ls', '-fls', '-prune', '-delete',
+  ...FIND_BRANCHES,
+  ...FIND_EXECS, '-printf', '-fprintf', '-fprint', '-fprint0', '-print0', '-ls', '-fls', '-prune', '-delete',
 ]);
 
 /**
  * FW5: the names a `find` lets the variable it fills hold, where its `-name` and `-iname` tests decide them; `undefined`
  * where anything else could - FIND_NOT_BY_NAME, a test with no pattern after it, or a pattern holding `[`, whose
  * classes (`[[:alpha:]]`, `[]a]`) `matchesName` reads otherwise than `find` and might hold fewer names than it prints.
- * A test that holds more names than `find` would (`{a,b}`, which `find` reads as text) only refuses more.
+ * A kept test's braces are read as `find` reads them, as text (`bracesAsText`); left out with `!`, a brace decides
+ * nothing, nor does a backslash, `find`'s escape, or a test after `-print`, which has printed every name before it.
  */
 function findNames(args: readonly string[]): FoundNames | undefined {
   if (args.some((arg) => FIND_NOT_BY_NAME.has(arg))) return undefined;
   const excluded = findExcludedAt(args);
+  // `-print` prints every name that reaches it, so a test after it says nothing of what the variable holds (FW6).
+  const print = args.indexOf('-print');
   const every: NameGlob[] = [];
   const none: NameGlob[] = [];
   for (const [at, arg] of args.entries()) {
     if (arg !== '-name' && arg !== '-iname') continue;
     const glob = args[at + 1];
-    if (glob === undefined || glob.includes('[')) return undefined;
-    const test = arg === '-iname' ? { glob, caseless: true as const } : { glob };
+    if (glob === undefined || (print !== -1 && at > print)) return undefined;
+    // A backslash `find` reads as an escape, and a brace it reads as text, leave fewer names out or in than it would.
+    if (glob.includes('[') || glob.includes('\\') || (excluded.has(at + 1) && glob.includes('{'))) return undefined;
+    const read = excluded.has(at + 1) ? glob : bracesAsText(glob);
+    const test = arg === '-iname' ? { glob: read, caseless: true as const } : { glob: read };
     (excluded.has(at + 1) ? none : every).push(test);
   }
   return every.length === 0 && none.length === 0 ? undefined : { every, none };

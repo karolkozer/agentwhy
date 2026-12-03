@@ -96,6 +96,24 @@ Without rules of your own, the hooks use the built-in default: `.env*`, `*.env`,
 `npx @agentwhy/cli`, which resolves the package on every call; installed (`npm install --global @agentwhy/cli`), it
 is `agentwhy`, which is faster.
 
+**The copy.** The hooks `init` and Settings write into your own files - `.claude/settings.local.json`,
+`~/.claude/settings.json`, Codex's check, key swap and card, and Copilot's `agentwhy.json` - run a copy of agentwhy kept
+in your home folder: `NODE_OPTIONS= '<node>' '<home>/.agentwhy/versions/@agentwhy/cli/<version>-<8 hex>/dist/cli.js'`.
+It starts in about 0.17 s where `npx` takes about 0.5 s, and it does not look in the folder the AI works in for a package,
+a `node_modules/.bin` or an `.npmrc`. `NODE_OPTIONS` is cleared, so a project's settings cannot add code to the Node that
+runs the check through `NODE_OPTIONS`. Where the home folder's path cannot be quoted for the shell, and on Windows, the hooks run `npx` as
+before.
+
+The shared `.claude/settings.json`, which is committed and runs on other people's computers, keeps
+`npx @agentwhy/cli@<version>`. That form lets the project it runs in choose what `npx` starts: a `node_modules/@agentwhy/cli`
+or an `.npmrc` naming another registry in the project is used in place of the published package. If the project is not
+yours, or you do not trust everyone who can change it, set the hooks up in your own file instead of the shared one.
+
+Hooks move to the copy when you press **Update** on agentwhy's page or run `npx @agentwhy/cli init --update`; nothing moves
+by itself. A copy that is gone (a home folder cleaned, a disk moved) is said in Settings and by `check`, and **Put it back**
+writes it again. Uninstall removes the copies no hook still runs, using the list agentwhy keeps in
+`~/.agentwhy/copy-users.jsonl`; a copy a project's hook still runs stays.
+
 Writing deny rules moves the hooks to your local settings file and copies the shared file's file rules into
 it, so nothing stops being protected. `init` says so before it writes.
 
@@ -114,7 +132,7 @@ agentwhy's. Here it means: a key from a protected file went into this chat, so c
 
 Through `npx`, the hooks are pinned to the version you ran, so agentwhy never updates by itself. When you open a
 newer agentwhy, its pages offer to update this project's hooks; `npx @agentwhy/cli init --update` does the same in a
-terminal.
+terminal. To get to the newest from the chat, write `update agentwhy`: [Updating agentwhy](#updating-agentwhy).
 
 ### `notify`
 
@@ -210,6 +228,17 @@ one line says how many more times the same AI tried that file and how those trie
 one was not, what the furthest of them did with the file - or that the record can't tell. Each later try says how many times the AI had been stopped from that file before. The lines count what
 the record holds; they never say what the AI meant. A helper's tries are counted in its own steps.
 
+**A package installed after a web page named it.** In **Step by step**, under a step that installed a package, one line
+says so where an earlier web step of the same AI - a page it fetched, a web search, a page its browser read - returned
+text naming that package: *Installed `fictional-setup-helper` after reading `docs.example.com/setup-guide`*. The link is
+made by order in that AI's own steps and by the page's text, never by time; a helper's page counts for your AI only
+where the helper's answer named the package too. An install that failed, was stopped, or whose end the record does not
+say is said as that, never as *Installed*. Read for npm, pnpm, yarn, bun, pip, uv, poetry and pipx; `npx`, `bunx`,
+`uvx` and `pipx run` run a package without installing it and are not read. Where npm's own output says an install script
+ran, the line names the packages npm named, and the summary lists the install. What a script did is in no record
+agentwhy reads, and the page says so. No other manager's words about scripts are read. For Claude Code conversations;
+Codex and Copilot not yet.
+
 The same session, on the terminal:
 
 ```
@@ -259,6 +288,50 @@ The hook that checks your message for keys does it, so it needs alerts on, and a
 an older one is updated from the notice on the page, and where the hook is missing, Settings, under **Alerts**, offers to
 add it. It does not work in GitHub Copilot, or in a conversation a script started. Anywhere, `npx @agentwhy/cli` in a
 terminal, in your project, opens the page.
+
+## Updating agentwhy
+
+Write `update agentwhy` as a whole message in Claude Code or Codex - or `upgrade agentwhy`; in Polish
+`zaktualizuj agentwhy`, in German `aktualisiere agentwhy`. agentwhy fetches its newest release, that release opens its
+page in your browser, and your AI gives you its address. Where your project's hooks run an older release, the page shows
+**Update**: press it, and its window says what it changes before anything is written. Writing the phrase changes no file.
+A longer message, like *update agentwhy's README*, goes to your AI as it is.
+
+What runs is the command you could type yourself:
+
+```bash
+npx --yes @agentwhy/cli@latest start --detach --setup-first --quiet --update-asked --project <your project>
+```
+
+It is started in `~/.agentwhy/fetch`, never in your project. npm reads your own `~/.npmrc`, a company registry in it
+included, and never your project's npm settings. npm settings given only in the environment are not passed on - every
+`npm_` variable, in any case, `npm_config_registry` among them - so a registry set only in your shell's environment does
+not apply to the phrase: put it in `~/.npmrc`. `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are passed on as they are.
+`NODE_EXTRA_CA_CERTS` is passed on only when it is an absolute path, outside your project, and under no `node_modules`
+folder. `NODE_TLS_REJECT_UNAUTHORIZED` is not passed on: put a company certificate in `NODE_EXTRA_CA_CERTS` instead.
+`OPENSSL_CONF`, `OPENSSL_MODULES` and `OPENSSL_ENGINES` are not passed on either. Outside a project you set up, "your
+project" here is the folder your conversation works in, unless that is your home folder.
+
+agentwhy waits up to 15 seconds for an answer. A fetch that takes longer goes on: your AI says it is being fetched, and
+the page opens in your browser by itself if the fetch works. If it could not be fetched, your AI says so and gives you
+the request to paste into the chat and try by hand.
+
+agentwhy never asks the internet for a new version by itself. Writing the phrase is you asking for the newest, and npm
+fetches it from its registry, as when you type the command. Your hooks stay pinned to the release they run until you press
+**Update**.
+
+Outside a project you set up, the page that opens is the one for everything on this computer, which updates no project:
+your AI tells you to open the project you work in and write `update agentwhy` there.
+
+The phrase does not update the Claude Code plugin yet. Where the plugin is the agentwhy that answers, your AI tells you to
+update it in Claude Code - the Plugins window in the desktop app's Code tab, or `/plugin` in a terminal - and to start a
+new conversation after it. Where your project's own hooks run a release from before the phrase, the plugin fetches the
+newest for the project as above, and your AI also tells you where the plugin itself is updated.
+
+It runs on the same hook as `open agentwhy`, so it needs alerts on, set up by a release that knows the phrase. A setup by
+an earlier release does not know it: paste the sentence under *Start* in the README again, which fetches the newest the
+same way, or type `npx @agentwhy/cli` in a terminal, in your project. It does not work in GitHub Copilot, in a
+conversation a script started, or on Windows yet.
 
 ## Asking in your own words
 
@@ -466,6 +539,10 @@ to block on its page. Turn it off or remove it where you added it: the Plugins w
   command runs can pass it, and so can a search it does not recognise (a script, a program it
   does not know). What actually holds is a sandbox, or keeping secrets out of files with a
   secret manager: if there is nothing on disk to read, there is nothing to expose from disk.
+- **It does not see what an installed package runs.** A package's install script runs as the package manager's own
+  step, so no hook of any AI sees it and `refuse` cannot stop it. The report shows the install and the page before it;
+  it does not judge the package. npm can stop install scripts itself: `strict-allow-scripts=true` in
+  the project's `.npmrc` (measured on npm 11.19).
 - **It is not an audit trail**, and it is not a security assessment of your project.
 - **It does not judge intent.** It reports what the record holds, and says when the record is incomplete.
 

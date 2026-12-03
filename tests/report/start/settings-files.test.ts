@@ -5,7 +5,7 @@ import { strict as assert } from 'node:assert';
 import { denyEntriesFor } from '../../../src/adapter/claude-code/settings/deny-entries.ts';
 import { FileAccessError } from '../../../src/ports/file-access-error.ts';
 import type { FileReader } from '../../../src/ports/file-reader.ts';
-import { hookComplete, uninstallableIn } from '../../../src/report/start/settings-files.ts';
+import { hookComplete, readSettingsFile, uninstallableIn } from '../../../src/report/start/settings-files.ts';
 
 const PROJECT = '/Users/someone/Projects/blog';
 const LOCAL = `${PROJECT}/.claude/settings.local.json`;
@@ -73,4 +73,36 @@ test('PWO1: a refuse on the shell alone is half installed on Windows, and whole 
   assert.equal(hookComplete(before, 'refuse'), true, 'where the caller names no system, as before');
   const whole = { hooks: { PreToolUse: [{ matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: 'agentwhy refuse' }] }] } };
   assert.equal(hookComplete(whole, 'refuse', 'win32'), true);
+});
+
+// `2026-11-28-a-cloned-repos-hooks.md` CR1, TK2: a file there and not read is never read as absent.
+test('a settings file the port cannot read is unreadable, and a missing one absent', async () => {
+  const files: FileReader = {
+    readText: async (path) => {
+      if (path === LOCAL) throw new FileAccessError('unreadable', path);
+      throw new FileAccessError('not-found', path);
+    },
+    readLines: () => { throw new Error('read whole'); },
+  };
+  assert.equal(await readSettingsFile(files, LOCAL), 'unreadable');
+  assert.equal(await readSettingsFile(files, SHARED), undefined);
+});
+
+test('a settings file that is not a JSON object is unreadable', async () => {
+  for (const text of ['{ not json', '[]', 'null', '"text"', '3']) {
+    assert.equal(await readSettingsFile(filesOf({ [LOCAL]: text }), LOCAL), 'unreadable', text);
+  }
+  assert.deepEqual(await readSettingsFile(filesOf({ [LOCAL]: '{"a":1}' }), LOCAL), { a: 1 });
+});
+
+// Review 2026-11-28: a failure the port passes through unchanged - too many open files, a disk error - took a page built
+// over every project down once it propagated. It is `unreadable`: never absent, and never thrown.
+test('a failure the port does not name is unreadable, never absent and never thrown', async () => {
+  for (const failure of [Object.assign(new Error('too many open files'), { code: 'EMFILE' }), Object.assign(new Error('i/o'), { code: 'EIO' }), new TypeError('not a file')]) {
+    const files: FileReader = {
+      readText: async () => { throw failure; },
+      readLines: () => { throw new Error('read whole'); },
+    };
+    assert.equal(await readSettingsFile(files, LOCAL), 'unreadable', failure.message);
+  }
 });

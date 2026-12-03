@@ -3,6 +3,7 @@
 import { join } from 'node:path';
 import type { DirectoryReader } from '../../../ports/directory-reader.ts';
 import { textOrUndefined, type FileReader } from '../../../ports/file-reader.ts';
+import { copyOf } from '../../../shared/agentwhy-copy.ts';
 import { parseJsonObject } from '../../../shared/json.ts';
 import { isPlainInvocation } from '../../../shared/plain-invocation.ts';
 import { USER_HOOKS } from '../contract/hooks.ts';
@@ -17,7 +18,12 @@ import { absoluteInvocation, copilotInvocationIn, copilotRefuseIn } from './copi
  */
 export type CopilotCheckState = 'on' | 'stale' | 'absent';
 
-export async function copilotCheckState(files: FileReader, directories: DirectoryReader, home: string): Promise<CopilotCheckState> {
+/**
+ * `node`: the Node a copy written now would name (`copyNode()`). Where the check runs a copy (`2026-11-25-what-a-hook-runs.md` WR4),
+ * it reads `on` only with that Node too - agentwhy never vouches for a Node it did not write; `undefined` vouches for no copy.
+ * CBD9's own form, two absolute paths and no copy, is not asked about it.
+ */
+export async function copilotCheckState(files: FileReader, directories: DirectoryReader, home: string, node: string | undefined): Promise<CopilotCheckState> {
   const file = parseJsonObject((await textOrUndefined(files, join(home, ...USER_HOOKS.folder, USER_HOOKS.file))) ?? '');
   const command = file === undefined ? undefined : copilotRefuseIn(file);
   if (command === undefined) return 'absent';
@@ -25,6 +31,8 @@ export async function copilotCheckState(files: FileReader, directories: Director
   if (invoke === undefined) return 'stale';
   const paths = absoluteInvocation(invoke);
   if (paths === undefined) return isPlainInvocation(invoke) ? 'on' : 'stale';
+  const copy = copyOf(invoke);
+  if (copy !== undefined && (node === undefined || copy.node !== node)) return 'stale';
   for (const path of [paths.node, paths.script]) {
     if ((await directories.kindOf(path).catch(() => undefined)) !== 'file') return 'stale';
   }

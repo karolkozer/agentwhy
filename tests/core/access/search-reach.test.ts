@@ -193,7 +193,8 @@ test('a listing whose names a program opens is a search of what it lists', () =>
   assert.equal(reachOf('for f in $(ls -a docs); do cat docs/$f; done').searches[0]?.hidden, true, '-a lists what is hidden');
   assert.equal(reachOf('for f in $(ls docs); do cat docs/$f; done').searches[0]?.hidden, false);
   assert.deepEqual(reachOf("find docs -name '*.md' -exec cat {} \\;").searches[0]?.includes, [{ glob: '*.md' }]);
-  assert.deepEqual(reachOf("find docs ! -name '*.md' -exec cat {} \\;").searches[0]?.includes, [], 'a name test turned around narrows nothing');
+  const turned = reachOf("find docs ! -name '*.md' -exec cat {} \\;").searches[0];
+  assert.deepEqual([turned?.includes, turned?.excludes], [[], [{ glob: '*.md' }]], 'a name test turned around leaves its names out (FW6)');
 
   for (const command of ['for f in $(find docs); do echo "$f"; done', 'find docs -exec ls -l {} \\;', 'find docs | head', 'find docs | xargs basename', 'ls docs']) {
     assert.deepEqual(reachOf(command).searches, [], command);
@@ -202,6 +203,65 @@ test('a listing whose names a program opens is a search of what it lists', () =>
   assert.equal(printsListedNames('for f in $(find docs); do wc -l "$f"; done'), false, 'a count is no text of the file');
   assert.equal(printsListedNames('find docs -exec sed -n 1,5p {} \\;'), true);
   assert.equal(boundedReach(['for f in $(find docs); do cat "$f"; done']), undefined, 'XD12 never takes it for a bounded line');
+});
+
+// `2026-10-11-a-folder-found-while-it-runs.md` FW6 (FWO1), measured as FWB4: a listing's `!` or `-not` left every file reached,
+// so `find . ! -name '.env*' -name '*.txt' -exec cat {} \;` - the twin FW5 already let through as a variable - was refused
+// for the `.env` it leaves out. Where every test must hold, a turned test leaves its names out; `-o`, `,` or parentheses
+// still leave every file reached, and so does a left-out pattern `matchesName` reads otherwise than `find`.
+test('FW6: a listing\'s turned name test leaves its names out, where every test must hold', () => {
+  const names = (command: string) => {
+    const [search] = reachOf(command).searches;
+    return search === undefined ? undefined : { includes: search.includes, excludes: search.excludes };
+  };
+  assert.deepEqual(names("find . -maxdepth 1 -type f ! -name '.env*' -name '*.txt' -exec cat {} \\;"),
+    { includes: [{ glob: '*.txt' }], excludes: [{ glob: '.env*' }] }, 'the article\'s twin');
+  assert.deepEqual(names("find config -type f -not -iname '.ENV' | xargs cat"), { includes: [], excludes: [{ glob: '.ENV', caseless: true }] });
+  assert.deepEqual(names("find config ! ! -name '.env*' -exec cat {} +"), { includes: [{ glob: '.env*' }], excludes: [] }, 'turned twice holds');
+  for (const command of [
+    "find config ! -name '.env*' -o -name '*.json' -exec cat {} +",
+    "find config \\( ! -name '.env*' \\) -exec cat {} +",
+    "find config ! -name '.env*' , -name x -exec cat {} +",
+  ]) {
+    assert.deepEqual(names(command), { includes: [], excludes: [] }, command);
+  }
+  for (const command of ["find config ! -name '.e[n]v' -exec cat {} +", "find config ! -name '{.env,x}' -exec cat {} +", "find config ! -name '\\.env' -exec cat {} +"]) {
+    assert.deepEqual(names(command)?.excludes, [], `${command}: read otherwise than find reads it, so nothing is left out`);
+  }
+  // The review of c5a88c51: an action does its work on every file before a test after it is asked, so only the tests
+  // before the first action narrow - `-exec cat {} + ! -name '.env*'` printed `.env`, and so did a kept test there.
+  for (const command of [
+    "find config -type f -exec cat {} + ! -name '.env*'",
+    "find config -type f -exec cat {} ';' ! -name '.env*'",
+    "for f in $(find config -type f -print ! -name '.env*'); do cat \"$f\"; done",
+    "find config -type f -print0 ! -name '.env*' | xargs -0 cat",
+    "find config -type f -exec cat {} + -name '*.json'",
+  ]) {
+    assert.deepEqual(names(command), { includes: [], excludes: [] }, command);
+  }
+  assert.deepEqual(names("find config -name '*.md' -exec cat {} + ! -name x"), { includes: [{ glob: '*.md' }], excludes: [] }, 'a test before the action still narrows');
+  // What `-exec` hands its program is not `find`'s: grep's `-o` is no `-o` of find's, nor its `-name` a test.
+  assert.deepEqual(names("find docs -name '*.md' -exec grep -o TODO {} +"), { includes: [{ glob: '*.md' }], excludes: [] });
+  assert.deepEqual(names("find docs -name '*.md' -exec grep -e x {} ';' -o -print | xargs cat"), { includes: [], excludes: [] }, 'an -o of find\'s own after the exec');
+  // A kept pattern `matchesName` would read as fewer names than `find` narrows nothing: `\.env` and `[[:punct:]]env`
+  // are both `.env` to `find`. Plain classes and braces still narrow.
+  for (const command of ["find config -name '\\.env' -exec cat {} +", "find config -name '[[:punct:]]env' -exec cat {} +", "find config -name '[]x]' -exec cat {} +"]) {
+    assert.deepEqual(names(command)?.includes, [], command);
+  }
+  assert.deepEqual(names("find src -name '*.[jt]s' -exec cat {} +")?.includes, [{ glob: '*.[jt]s' }]);
+  // FW6's second review: `find` reads a brace as text, so a kept one is handed over as a class holding it alone -
+  // `{a,b}.env` reaches that file, never `a.env`; beside a class it narrows nothing.
+  assert.deepEqual(names("find config -name '{a,b}.env' -exec cat {} +")?.includes, [{ glob: '[{]a,b[}].env' }]);
+  assert.deepEqual(names("find src -name '*.{ts,tsx}' -exec cat {} +")?.includes, [{ glob: '*.[{]ts,tsx[}]' }]);
+  assert.deepEqual(names("find src -name '[ab]{x}' -exec cat {} +")?.includes, []);
+  assert.equal(matchesName('{a,b}.env', '[{]a,b[}].env', { period: false }), true);
+  assert.equal(matchesName('a.env', '[{]a,b[}].env', { period: false }), false);
+  // Every `-exec` clause counts: the first only names (`true`, `ls`), the second prints.
+  for (const command of ["find config -exec true {} ';' -exec cat {} ';'", "find config -name '*.json' -exec ls {} ';' -o -exec cat {} ';'"]) {
+    assert.equal(reachOf(command).searches.length, 1, command);
+    assert.equal(printsListedNames(command), true, command);
+  }
+  assert.deepEqual(reachOf("find config -exec true {} ';' -exec ls -l {} ';'").searches, [], 'no clause opens a name');
 });
 
 // FN17 as amended 2026-10-11: the names a loop over a listing printed are where its own `echo`, `printf` or a `head` header
@@ -345,6 +405,8 @@ test('FW5: the names a find lets a variable hold, where its name tests alone dec
     { every: [{ glob: '*.MD', caseless: true }], none: [{ glob: 'x*', caseless: true }] });
   assert.deepEqual(names("d=$(find . -name '*.md' | grep -v test | tail -1); cat \"$d\""), { every: [{ glob: '*.md' }], none: [] });
   assert.deepEqual(names("d=$(find . -name '*.md' | grep -e draft -i); cat \"$d\""), { every: [{ glob: '*.md' }], none: [] });
+  assert.deepEqual(names("d=$(find . -name '*.md' -print | head -1); cat \"$d\""), { every: [{ glob: '*.md' }], none: [] }, '-print after the tests');
+  assert.deepEqual(names("d=$(find . -name '{a,b}.env' | head -1); cat \"$d\""), { every: [{ glob: '[{]a,b[}].env' }], none: [] }, 'a brace is text to find');
   // Anything else could decide what it holds: then any name its walk meets, as FW1 says.
   for (const command of [
     'd=$(find . -type d | head -1); cat "$d"/*',
@@ -362,6 +424,12 @@ test('FW5: the names a find lets a variable hold, where its name tests alone dec
     "d=$(find . -name '*.md' | uniq -c); cat \"$d\"",
     "d=$(find . -name '*.md'; ls); cat \"$d\"",
     "d=$(find . -name '[[:alpha:]]*'); cat \"$d\"",
+    // FW6's review: `-print` prints every name before a test after it; `find` reads `\.env` as `.env` and a left-out
+    // `{.env,x}` as that text alone, so `matchesName` would hold or leave out other names than it.
+    "d=$(find . -print ! -name '.env*' | head -1); cat \"$d\"",
+    "d=$(find . -print -name '*.md' | head -1); cat \"$d\"",
+    "d=$(find . -name '\\.env' | head -1); cat \"$d\"",
+    "d=$(find . ! -name '{.env,x}' | head -1); cat \"$d\"",
     'd=$(find . -name); cat "$d"',
     "d=$(fd '\\.md$'); cat \"$d\"",
     'd=$(ls docs); cat "$d"',

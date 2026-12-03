@@ -9,7 +9,7 @@ import { DEFAULT_THRESHOLD } from '../../watch/agent-alert.ts';
 import { DEFAULT_CHANNELS, DEFAULT_CLEAN, DEFAULT_CLEAN_EVERYWHERE, type NoticeChannel } from '../../watch/notice-choices.ts';
 import { RULE_NAMES, type RuleName } from '../../rule-names.ts';
 import type { GlobalDefaultId } from '../../../setup/global-defaults.ts';
-import type { IndexEverywhere, IndexHooks, IndexSettings, SettingsFile } from '../session-index.ts';
+import type { IndexEverywhere, IndexHooks, IndexSettings, ProjectCommands, SettingsFile } from '../session-index.ts';
 
 /**
  * What the Settings page shows, decided from what the files hold (`for-people-who-build-with-ai.md` §3 C; the plan's
@@ -131,6 +131,8 @@ export interface DeveloperRow {
 }
 
 export interface SettingsView {
+  /** `2026-11-28-a-cloned-repos-hooks.md` CRD4 a: what the project's own files run that is not agentwhy's. Absent on the computer's page. */
+  readonly commands?: ProjectCommands;
   /**
    * Which hooks run is known: the project's own file could be read. Where it could not, nothing says a hook is off -
    * a page must never say protection is off while it runs (`IndexHooks`) - and nothing is offered (R62).
@@ -298,6 +300,7 @@ export function settingsView(settings: IndexSettings, everywhere?: IndexEverywhe
     ...(hooks.codexCard === undefined ? {} : { codexCard: hooks.codexCard }),
     ...(hooks.copilot === undefined ? {} : { copilot: hooks.copilot }),
     ...(settings.plugin === undefined ? {} : { plugin: settings.plugin }),
+    ...(settings.commands === undefined ? {} : { commands: settings.commands }),
   };
 }
 

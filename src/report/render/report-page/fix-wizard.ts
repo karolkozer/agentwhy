@@ -13,6 +13,7 @@ import { listOf, nameOf, titleOf, type FileNames } from './item-names.ts';
 import type { Provider } from './providers.ts';
 import type { ToDoItem } from './to-do.ts';
 import { fixId } from './to-do-view.ts';
+import type { Uncovered } from './files-view.ts';
 
 /** What a wizard knows beyond its file: which files are done already (M5), and whether the page may change anything. */
 export interface WizardPage {
@@ -39,7 +40,7 @@ export interface WizardPage {
    * The AI this conversation was with, where agentwhy's protection does not reach it (`what-copilot-wrote` CP20): step 2
    * names it rather than promise that a block keeps the file from it. Absent where it does.
    */
-  readonly uncovered?: string;
+  readonly uncovered?: Uncovered;
   /** The AI agentwhy does not tell the person about in the chat, where blocking reaches it (TRACK_TOLD). */
   readonly untold?: string;
 }
@@ -221,7 +222,7 @@ function dataSteps(item: ToDoItem, page: WizardPage, note: string): string {
   const key = page.protectKeys.get(item.path);
   // P38a: only a file inside the project can be protected from here, and a shared copy changes nothing (P46). A file a
   // rule protects already (M3) says so; its window is the one the Files view offers, keyed the same.
-  const named = (key: string): string => inLanguages((t) => t('nc.' + key, { ai: e(page.uncovered ?? '') }));
+  const named = (key: string): string => inLanguages((t) => t((page.uncovered?.words ?? 'nc') + '.' + key, { ai: e(page.uncovered?.ai ?? '') }));
   const say = (key: string): string => (page.uncovered === undefined ? label(key) : named(key));
   const protect = page.toldPaths?.has(item.path) === true
     ? '<p class="wz-p">' + (page.uncovered === undefined && page.untold !== undefined ? inLanguages((t) => t('nt.wz.stop.told', { ai: e(page.untold ?? '') })) : say('wz.stop.told')) + '</p>'

@@ -52,7 +52,11 @@ import { NOT_A_PROJECT, type SetupUseCase } from '../../setup/project-setup.ts';
 import { notAProject, type NotAProject } from '../../setup/not-a-project.ts';
 import { inTemporarySpace } from './projects/temporary-space.ts';
 import { inAppChatFolder } from './projects/app-chat-folders.ts';
-import { behind, pluginBehind } from '../../setup/behind.ts';
+import { behind, pinsOf, pluginBehind, updatePlaces, type HookFiles, type UpdatePlace } from '../../setup/behind.ts';
+import { goneChecks } from '../gone-checks.ts';
+import { keptByUpdate } from '../../setup/repeated.ts';
+import { plainVersion } from '../../shared/plain-version.ts';
+import { parseJsonObject, type JsonObject } from '../../shared/json.ts';
 import type { AgentwhyInvocation } from '../../ports/agentwhy-invocation.ts';
 import { modeChange, onlyTakesOut, settingsChangeToSetup, type ToldListWriter } from './serve/settings-setup.ts';
 import type { SettingsAnswer, SettingsChange } from './serve/settings-request.ts';
@@ -70,17 +74,18 @@ import { welcomeIn, type WelcomeFacts } from './onboarding/welcome-decision.ts';
 import { WHO_STEP } from './onboarding/onboarding-script.ts';
 import { COMPUTER_SWITCH } from './onboarding/everywhere-address.ts';
 import type { OnboardingChoices } from './onboarding/onboarding-changes.ts';
+import { UNKNOWN_RELEASE, updateFoundOf, type UpdateFound } from './page-notice.ts';
 import { repositoryAbove } from './repository.ts';
 import { pageStopped, quietlySaid, startSaid, type StartSaid, type TerminalView } from './render/start-words.ts';
-import { PROJECT_HOOKS } from '../../adapter/codex/contract/hooks.ts';
-import { codexCardState } from '../../adapter/codex/settings/card-server.ts';
+import { PROJECT_HOOKS, USER_HOOKS as CODEX_HOOKS } from '../../adapter/codex/contract/hooks.ts';
+import { cardInvocation, cardServerIn, codexCardState } from '../../adapter/codex/settings/card-server.ts';
 import { codexCheckState } from '../../adapter/codex/settings/codex-check.ts';
 import { entryMissingIn, openFromChatIn } from '../../open-from-chat/where-it-works.ts';
 import { copilotCheckState } from '../../adapter/copilot/settings/copilot-check.ts';
 import { refuseProjectAbove, type RefuseProject } from '../../adapter/claude-code/settings/refuse-project.ts';
 import type { PluginPresence } from '../../adapter/claude-code/settings/plugin-state.ts';
-import { codexRefuseIn } from '../../adapter/codex/settings/codex-hooks.ts';
-import type { IndexEntry, IndexEverywhere, IndexFile, IndexHooks, IndexNotices, IndexOnboarding, IndexProjects, IndexReport, IndexRule, IndexSettings, SessionIndex, SettingsFile } from './session-index.ts';
+import { codexInvocationIn, codexKeySwapInvocationIn, codexRefuseIn } from '../../adapter/codex/settings/codex-hooks.ts';
+import type { IndexEntry, IndexEverywhere, IndexFile, IndexHooks, IndexNotices, IndexOnboarding, IndexProjects, IndexReport, IndexRule, IndexSettings, ProjectCommands, SessionIndex, SettingsFile } from './session-index.ts';
 import { projectDirectoryName } from '../../adapter/claude-code/contract/projects.ts';
 import { SETTINGS_FILES } from '../../adapter/claude-code/contract/settings.ts';
 import { lacksKeySwapWriteCheck, rulesReadByHooks, runsKeySwap } from '../../adapter/claude-code/settings/hook-entries.ts';
@@ -88,6 +93,7 @@ import type { AgentwhyHook, RulesRead } from '../../adapter/claude-code/settings
 import { fileRulesIn, isDenied } from '../../adapter/claude-code/settings/deny-entries.ts';
 import { fileRulePathOf, pairedPlace, projectRead, toPattern } from '../../adapter/claude-code/policy/deny-rules.ts';
 import { nothingSavedHere } from '../nothing-saved-here.ts';
+import type { Provider } from '../../core/session-format.ts';
 
 const DAY = 86_400_000;
 
@@ -138,6 +144,11 @@ export interface StartOptions {
    * where the plugin is updated when the project's hooks run a newer release; every other notice is as it is.
    */
   readonly plugin?: boolean;
+  /**
+   * `2026-11-25-update-agentwhy-from-the-chat.md` UF3: say, on a line before the address, which release this is and what the opened
+   * page offers about updating (`updateLine`). What the phrase *update agentwhy* runs; `--detach` alone answers it.
+   */
+  readonly updateAsked?: true;
 }
 
 /**
@@ -197,6 +208,16 @@ export interface SessionStartDependencies {
   readonly vsCodeChats?: (folder: string) => Promise<number>;
   /** AP9, AP12: agentwhy's Claude Code plugin, for a project. Absent: no page says anything of it. */
   readonly plugin?: (project: string) => Promise<PluginPresence>;
+  /**
+   * `2026-11-25-what-a-hook-runs.md` WR10: whether an AI's check, for a conversation held in a folder, runs a copy of agentwhy that is
+   * gone - what its report reads too (`SessionReport`), and so part of the key a drawn report is kept under. Absent: never read.
+   */
+  readonly checkGone?: (provider: Provider, folder: string) => Promise<'gone' | 'unvouched' | undefined>;
+  /**
+   * `2026-11-28-a-cloned-repos-hooks.md` CRD4 a: what a project's own files make Claude Code run that is not agentwhy's,
+   * read with every build as the settings are. Absent: no page says anything of it.
+   */
+  readonly projectCommands?: (folder: string, invoke?: string) => Promise<ProjectCommands>;
   /**
    * What this person chose to be told when a turn ends, read for the Notifications panel and written by it
    * (`the-agent-tells-you.md` R26, R26a). Absent where this run has no such file to read - a shared page.
@@ -289,6 +310,8 @@ export interface SessionStartDependencies {
    * the record alone.
    */
   readonly setupIn?: (workingDirectory: string) => SetupUseCase;
+  /** WR11: takes away the copies of agentwhy no hook runs, after an uninstall of `project`'s; says what it did. */
+  readonly copiesNotRun?: (project?: string) => Promise<string>;
   /** GD32: the told lists of another listed project, for a row's Track on the computer's page. Absent: none is written. */
   readonly tellListsIn?: (folder: string) => ToldListWriter;
   /**
@@ -401,6 +424,30 @@ export class SessionStart implements StartUseCase {
     this.#dependencies = dependencies;
   }
 
+  /**
+   * `2026-11-25-update-agentwhy-from-the-chat.md` UF3: what the page opened for this folder offers about updating - `pageNotice`'s
+   * model, built as a page gets it (`#settingsNow`), read by `updateFoundOf`; the computer's page as `run` decides it (GD16, UFD10).
+   * `setupOpens`: the address opens the welcome, which draws no notice.
+   */
+  async updateFound(setupOpens: boolean): Promise<UpdateFound> {
+    const { workingDirectory } = this.#dependencies;
+    this.#serving ??= this.#dependencies.invocation?.version() ?? Promise.resolve(undefined);
+    const serving = (await this.#serving) ?? UNKNOWN_RELEASE;
+    const notHere = this.#notAProject(workingDirectory);
+    // W23 is asked only where it can make the computer's run: in the home folder.
+    if (notHere === 'home' && this.#computerRun(notHere, await this.#welcome(workingDirectory))) return updateFoundOf({ scope: 'computer' }, setupOpens, serving);
+    const { hooks } = await this.#settingsNow(workingDirectory, false);
+    return updateFoundOf({ settings: hooks === undefined ? {} : { hooks } }, setupOpens, serving);
+  }
+
+  /**
+   * `everything-on-this-computer.md` GD16: a served run in the home folder is the computer's, where the computer-wide path is served -
+   * the onboarding and its computer-wide write wired. One answer for `run` and `updateFound`.
+   */
+  #computerRun(notHere: NotAProject | undefined, welcome: WelcomeFacts | undefined): boolean {
+    return notHere === 'home' && welcome !== undefined && this.#dependencies.onboarding !== undefined && this.#dependencies.everywhere !== undefined;
+  }
+
   async run(options: StartOptions): Promise<StartResult> {
     const { catalogue, workingDirectory, temporaryDirectory, now, directories, files, policyFiles } = this.#dependencies;
 
@@ -416,7 +463,7 @@ export class SessionStart implements StartUseCase {
     const arrivedFrom = this.#dependencies.arrivedFrom;
     // `everything-on-this-computer.md` GD16: the home folder's run is the computer's, where the computer-wide path is
     // served - it is served with no conversation of its own (they are every project's), and opens on its own view.
-    const computerScope = served && notHere === 'home' && welcome !== undefined && this.#dependencies.onboarding !== undefined && this.#dependencies.everywhere !== undefined;
+    const computerScope = served && this.#computerRun(notHere, welcome);
     // GD26: the computer's view opens where the computer was set up; the onboarding, at the choice of a project or the
     // computer, where it was not - never set up, or uninstalled since.
     const computerSetUp = !computerScope || (await this.#computerSetUp());
@@ -566,12 +613,27 @@ export class SessionStart implements StartUseCase {
       const home = this.#dependencies.home;
       if (session.provider !== 'copilot' || home === undefined) return undefined;
       const folder = session.project?.folder ?? workingDirectory;
-      copilotThisListing ??= copilotCheckState(policyFiles, this.#dependencies.directories, home).then((state) => state === 'on');
+      // Fix round 1: a copy Copilot's check runs is vouched for only on this run's Node.
+      copilotThisListing ??= (async () => copilotCheckState(policyFiles, this.#dependencies.directories, home, await this.#dependencies.invocation?.copyNode()))().then((state) => state === 'on');
       const known = coveredThisListing.get(folder);
       if (known !== undefined) return known;
       const covered = copilotThisListing.then(async (on) => on && (await refuseProjectAbove(policyFiles, folder, home)) !== undefined);
       coveredThisListing.set(folder, covered);
       return covered;
+    };
+    // WR10: a page promises no block where its AI's check runs a copy of agentwhy that is gone; read once a listing, by AI and folder.
+    let goneThisListing = new Map<string, Promise<'gone' | 'unvouched' | 'unknown' | undefined>>();
+    const goneFor = (session: SessionSummary): Promise<'gone' | 'unvouched' | 'unknown' | undefined> => {
+      const read = this.#dependencies.checkGone;
+      if (read === undefined || options.share) return Promise.resolve(undefined);
+      const folder = session.project?.folder ?? workingDirectory;
+      const key = `${session.provider}\u0000${folder}`;
+      const known = goneThisListing.get(key);
+      if (known !== undefined) return known;
+      // As the report draws it (`SessionReport`): a state not read is never a check that runs.
+      const gone = read(session.provider, folder).catch(() => 'unknown' as const);
+      goneThisListing.set(key, gone);
+      return gone;
     };
     const elsewhereHolds = async (read: readonly ProjectRead[] | undefined): Promise<boolean> => {
       const home = this.#dependencies.home;
@@ -586,8 +648,10 @@ export class SessionStart implements StartUseCase {
     const drawOrCopy = async (session: SessionSummary, file: string, policy: Policy, page: ReportPageInput): Promise<GeneratedReport | PolicyRefused> => {
       // RW1: and the folder its rules were read from, where its Blocked comes from - the same in every view of one project.
       const covered = await coveredFor(session);
+      // WR10: and whether its AI's check runs a copy that is gone, which no conversation's file changes when the copy goes.
+      const gone = await goneFor(session);
       const drawnFrom = JSON.stringify([session.modifiedAt, keyOf(policy), [...page.marks].sort(), page.served, page.title ?? null, page.project ?? null,
-        session.project?.folder ?? this.#dependencies.workingDirectory, ...(covered === undefined ? [] : [covered])]);
+        session.project?.folder ?? this.#dependencies.workingDirectory, ...(covered === undefined ? [] : [covered]), ...(gone === undefined ? [] : [gone])]);
       const found = shelf?.find(session.path, drawnFrom);
       // RW9: and only while the other projects it read are as they were.
       const shelved = found !== undefined && (await elsewhereHolds(found.report.elsewhere)) ? found : undefined;
@@ -699,6 +763,7 @@ export class SessionStart implements StartUseCase {
       walksThisListing = new Map();
       foldersThisListing = new FolderListings(this.#dependencies.directories);
       copilotThisListing = undefined;
+      goneThisListing = new Map();
       coveredThisListing = new Map();
       // Two files listed under one key are one row - the newer - never two entries writing over each other at every
       // refresh (seen by the maintainer on 2026-10-07: a row that came and went, and counts that moved with it, over a
@@ -823,6 +888,8 @@ export class SessionStart implements StartUseCase {
       // GD26: a finished write is the computer set up; its Uninstall takes that back, so the onboarding opens again.
       if (answer.outcome === 'finished') {
         const at = (this.#dependencies.clock ?? (() => this.#dependencies.now))();
+        // WR11: the computer's own hooks are out, so the copies no hook runs go too.
+        if (choices.uninstall === true) await this.#dependencies.copiesNotRun?.();
         await (choices.uninstall === true ? this.#dependencies.computerOnboarding?.reset(at) : this.#dependencies.computerOnboarding?.add(at));
         // GD21, amended 2026-10-07 by the maintainer: a setup finished or taken out starts the computer's page again at its
         // default, Outside projects - the choice is remembered between, not across a setup.
@@ -849,6 +916,10 @@ export class SessionStart implements StartUseCase {
       const notices = options.share ? undefined : await this.#noticesNow(computerScope);
       // F57: read again with every refresh, as the settings files are, so a switch shows what the list now holds.
       const told = options.share || this.#dependencies.tellLists === undefined ? undefined : await this.#dependencies.tellLists.read();
+      // CRD4 a: read apart from `#settingsNow`, after it, so a local settings file it could not read still leaves the
+      // list - naming that file. Not on a shared page, the computer's, or a folder that is no project: the home folder's
+      // `.claude/settings.json` is the person's own, not a project's.
+      const commands = options.share || computerScope || notHere !== undefined ? undefined : await this.#commandsNow(workingDirectory);
       // G7: the computer-wide path, read again with every refresh as the settings are, where its write is served - beside
       // the projects, not after them, since every served write waits on this rebuild.
       const [known, everywhere] = await Promise.all([
@@ -929,6 +1000,7 @@ export class SessionStart implements StartUseCase {
           ...project,
           ...(told === undefined ? {} : { told }),
           ...(notices === undefined ? {} : { notices }),
+          ...(commands === undefined ? {} : { commands }),
         },
         // which-project V6, V7: a run in the home directory or a root is in no project, and its pages say so.
         ...(notHere === undefined || computerScope ? {} : { notAProject: notHere }),
@@ -1132,7 +1204,7 @@ export class SessionStart implements StartUseCase {
         // RM8: what to take out is read from that project's own settings files now, never sent by the page.
         const rules = await uninstallableIn(this.#dependencies.policyFiles, project.path);
         if (Object.keys(rules).length > 0) {
-          const answer = await settingsChangeToSetup(setupIn(project.path), { change: 'uninstall', rules });
+          const answer = await settingsChangeToSetup(setupIn(project.path), { change: 'uninstall', rules }, this.#copiesFor(project.path));
           if (answer.outcome !== 'written' && answer.outcome !== 'unchanged') return { failed: answer.output.trim() };
           said = answer.output.trim();
         }
@@ -1492,7 +1564,7 @@ export class SessionStart implements StartUseCase {
               const setup = this.#dependencies.setup as SetupUseCase;
               const lists = this.#dependencies.tellLists;
               // F57: a row's switch writes a told list as well as the settings files, so it goes where both are known.
-              const answer = await (change.change === 'mode' && lists !== undefined ? modeChange(setup, lists, change) : settingsChangeToSetup(setup, change));
+              const answer = await (change.change === 'mode' && lists !== undefined ? modeChange(setup, lists, change) : settingsChangeToSetup(setup, change, this.#copiesFor(this.#dependencies.workingDirectory)));
               // W25a: an uninstall that went through offers the onboarding again at the next run - the setup it made is gone.
               if (change.change === 'uninstall' && (answer.outcome === 'written' || answer.outcome === 'unchanged')) {
                 await this.#dependencies.onboarding?.store.reset(clock());
@@ -1620,7 +1692,13 @@ export class SessionStart implements StartUseCase {
       return { outcome: 'refused', output: 'This run cannot write another project’s settings. Open the project from the list of projects, and change it there.' };
     }
     const setup = setupIn(folder);
-    return change.change === 'mode' ? modeChange(setup, (tellListsIn as (one: string) => ToldListWriter)(folder), change) : settingsChangeToSetup(setup, change);
+    return change.change === 'mode' ? modeChange(setup, (tellListsIn as (one: string) => ToldListWriter)(folder), change) : settingsChangeToSetup(setup, change, this.#copiesFor(folder));
+  }
+
+  /** WR11: what an uninstall of `project`'s hooks asks after, where this run can take copies away. */
+  #copiesFor(project: string): (() => Promise<string>) | undefined {
+    const away = this.#dependencies.copiesNotRun;
+    return away === undefined ? undefined : () => away(project);
   }
 
   /**
@@ -1675,6 +1753,17 @@ export class SessionStart implements StartUseCase {
    * `computer`: the computer's page shows, and writes, the person's answers for everywhere they work - never an answer
    * keyed by the home folder, which would then answer for every project under it (GB9's latent edge).
    */
+  /**
+   * CR1-CR4: the project's own commands, with this run's invocation where a home is known, so a line agentwhy wrote is
+   * told by it. A read that fails leaves the list absent - never an empty list in place of one not read (TK2).
+   */
+  async #commandsNow(folder: string): Promise<ProjectCommands | undefined> {
+    const read = this.#dependencies.projectCommands;
+    if (read === undefined) return undefined;
+    const invoke = this.#dependencies.home === undefined ? undefined : await this.#dependencies.invocation?.find().catch(() => undefined);
+    return read(folder, invoke).catch(() => undefined);
+  }
+
   async #noticesNow(computer = false): Promise<IndexNotices | undefined> {
     const { notices } = this.#dependencies;
     if (notices === undefined) return undefined;
@@ -1762,15 +1851,38 @@ export class SessionStart implements StartUseCase {
     // U2: the version is this run's own, read once; the hooks are read from the files as they are now.
     this.#serving ??= this.#dependencies.invocation?.version() ?? Promise.resolve(undefined);
     const pinned = { ...(local === undefined ? {} : { local }), ...(readable === undefined ? {} : { shared: readable }) };
-    const late = behind(pinned, await this.#serving);
+    // `2026-11-25-what-a-hook-runs.md` WR9: and every hook of the person's own the page's Update moves too - with this release's
+    // npx form among them only where writing would give a copy (`wouldCopy`, asked without placing one).
+    const home = this.#dependencies.home;
+    const { files: own, unread } = home === undefined ? { files: {}, unread: false } : await this.#ownHooks(home);
+    const copies = home !== undefined && (await this.#dependencies.invocation?.wouldCopy(workingDirectory)) === true;
+    const serving = await this.#serving;
+    // Codex's three are rewritten wherever the update does not keep them (`keptByUpdate`), as its setup decides: the window lists it.
+    const invocation = this.#dependencies.invocation;
+    const codexRuns = [own.codex, own.codexKeys, own.card].filter((invoke): invoke is string => invoke !== undefined);
+    let codexRewritten = false;
+    if (home !== undefined && invocation !== undefined && serving !== undefined && plainVersion(serving) !== undefined) {
+      for (const invoke of codexRuns) codexRewritten ||= !(await keptByUpdate(invoke, serving, home, invocation, copies, this.#dependencies.directories));
+    }
+    const hookFiles = { ...pinned, ...own, ...(codexRewritten ? { codexRewritten } : {}) };
+    const late = behind(hookFiles, serving, home, copies);
+    // WR10: a hook of the person's own whose copy is gone checks nothing. Put it back is the update's write, so its window lists
+    // every place that write touches - those, and every place the update moves anyway.
+    const goneHere = home === undefined ? [] : await goneChecks(this.#dependencies.policyFiles, this.#dependencies.directories, home, workingDirectory);
+    const written = new Set<UpdatePlace>([...goneHere, ...updatePlaces(hookFiles, serving, home, copies)]);
+    const gone = goneHere.length === 0 ? undefined
+      : { places: (['computer', 'project', 'shared', 'codex'] as const).filter((place) => written.has(place)), ...(serving === undefined ? {} : { to: serving }) };
     // AP13: and, in the plugin's run, the other way - the plugin older than what the project's hooks are pinned to.
-    const lateHere = pluginRun ? pluginBehind(pinned, await this.#serving) : undefined;
+    const lateHere = pluginRun ? pluginBehind(pinned, await this.#serving, this.#dependencies.home) : undefined;
     const plugin = await this.#dependencies.plugin?.(workingDirectory);
     // AO3: Codex's state is read, never assumed - `on` only where agentwhy's check in the person's own Codex files is
     // verified as approved; `stale` where a check is written somewhere (the person's files unverified, or the old
     // project-level copy) and Codex may still ask; `off` where the project uses Codex (CK6) and nothing is written.
     const codexHooks = await this.#settingsFile(join(workingDirectory, PROJECT_HOOKS.directory, PROJECT_HOOKS.file));
-    const check = this.#dependencies.home === undefined ? 'absent' : await codexCheckState(this.#dependencies.policyFiles, this.#dependencies.home);
+    // `2026-11-25-what-a-hook-runs.md` WR10: a check that runs a copy is `on` only where that copy is there, with this run's Node.
+    const copyNode = await this.#dependencies.invocation?.copyNode();
+    const copiesVouch = { directories: this.#dependencies.directories, node: copyNode };
+    const check = this.#dependencies.home === undefined ? 'absent' : await codexCheckState(this.#dependencies.policyFiles, this.#dependencies.home, copiesVouch);
     const legacy = typeof codexHooks === 'object' && codexRefuseIn(codexHooks) !== undefined;
     const codex = check === 'on' ? 'on'
       : check === 'stale' || legacy ? 'stale'
@@ -1778,19 +1890,23 @@ export class SessionStart implements StartUseCase {
           : undefined;
     const card = codex === undefined || this.#dependencies.home === undefined ? undefined : await codexCardState(this.#dependencies.policyFiles, this.#dependencies.home);
     // CB10: Copilot's state is read too - `on` only where agentwhy's own file runs an agentwhy that is there.
-    const copilotCheck = this.#dependencies.home === undefined ? 'absent' : await copilotCheckState(this.#dependencies.policyFiles, this.#dependencies.directories, this.#dependencies.home);
+    const copilotCheck = this.#dependencies.home === undefined ? 'absent' : await copilotCheckState(this.#dependencies.policyFiles, this.#dependencies.directories, this.#dependencies.home, copyNode);
     const copilot = copilotCheck !== 'absent' ? copilotCheck
       : copilotListed || (await this.#dependencies.copilotOnThisComputer?.()) === true ? 'off'
         : undefined;
     // RO7: read as the hooks are, from the files as they are now; a run that knows no home reads none of it.
-    const home = this.#dependencies.home;
     const invoke = home === undefined ? undefined : await this.#dependencies.invocation?.find();
-    const whereItWorks = home === undefined || invoke === undefined ? undefined : { files: this.#dependencies.policyFiles, home, invoke, plugin: pluginRun };
+    // UF9, UFB7: and the system, since on Windows *update agentwhy* is answered nowhere.
+    const whereItWorks = home === undefined || invoke === undefined ? undefined
+      : { files: this.#dependencies.policyFiles, home, invoke, plugin: pluginRun, copies: copiesVouch, ...(platform === undefined ? {} : { platform }) };
     const openFromChat = whereItWorks === undefined ? undefined : await openFromChatIn(whereItWorks, workingDirectory);
+    // UF9: and *update agentwhy*, from the same files - for the setup's Done and Settings' General alone.
+    const updateFromChat = whereItWorks === undefined ? undefined : await openFromChatIn(whereItWorks, workingDirectory, 'update');
     const openFromChatMissing = whereItWorks === undefined ? undefined : await entryMissingIn(whereItWorks, workingDirectory);
     return {
       hooks: {
         ...(openFromChat === undefined ? {} : { openFromChat }),
+        ...(updateFromChat === undefined ? {} : { updateFromChat }),
         ...(openFromChatMissing === undefined ? {} : { openFromChatMissing }),
         watch: installed('watch'),
         refuse: installed('refuse'),
@@ -1801,6 +1917,10 @@ export class SessionStart implements StartUseCase {
         path,
         sharedPath,
         ...(late === undefined ? {} : { behind: late }),
+        // UF3: what the hooks are pinned to besides, for `start --update-asked` where no notice is drawn - not known where a file
+        // it reads does not parse (L021).
+        ...(shared === 'unreadable' || unread ? {} : { pins: pinsOf(hookFiles, serving, home) }),
+        ...(gone === undefined ? {} : { gone }),
         ...(lateHere === undefined ? {} : { pluginBehind: lateHere }),
         ...(codex === undefined ? {} : { codex }),
         ...(card === undefined ? {} : { codexCard: card }),
@@ -1812,6 +1932,46 @@ export class SessionStart implements StartUseCase {
       ...(this.#dependencies.home?.startsWith('/') === true ? { rootPlaces: true as const } : {}),
       ...(plugin === 'on' || plugin === 'account' ? { plugin } : {}),
     };
+  }
+
+  /**
+   * `2026-11-25-what-a-hook-runs.md` WR9: the hooks of the person's own outside the project the page's Update moves, as the
+   * notice reads them - the computer's `~/.claude/settings.json`, parsed, and what agentwhy's check, key swap and card in Codex
+   * run. Copilot's is written from its own window alone (CB9, R7), so it is not read here. A file that is not there, or cannot
+   * be read, gives nothing: no notice is drawn from a guess.
+   */
+  async #ownHooks(home: string): Promise<{ readonly files: Omit<HookFiles, 'local' | 'shared' | 'codexRewritten'>; readonly unread: boolean }> {
+    const files = this.#dependencies.policyFiles;
+    // UF3: a file that is there and cannot be opened (a folder, no permission), does not parse, or - Codex's config - holds its card
+    // in a form not read safely is read as none, as before, and said as `unread` (L021). One not there is none, and known.
+    let unread = false;
+    const text = async (path: string): Promise<string | undefined> => {
+      try {
+        return await files.readText(path);
+      } catch (error) {
+        if (!(error instanceof FileAccessError)) throw error;
+        if (error.failure === 'unreadable') unread = true;
+        return undefined;
+      }
+    };
+    const json = async (path: string): Promise<JsonObject | undefined> => {
+      const read = await text(path);
+      const parsed = parseJsonObject(read ?? '');
+      if (read !== undefined && parsed === undefined) unread = true;
+      return parsed;
+    };
+    const computer = await json(join(home, SETTINGS_FILES.directory, SETTINGS_FILES.shared));
+    const codex = await json(join(home, CODEX_HOOKS.directory, CODEX_HOOKS.file));
+    const config = await text(join(home, CODEX_HOOKS.directory, CODEX_HOOKS.config));
+    const held = config === undefined ? undefined : cardServerIn(config);
+    if (held?.kind === 'unsafe') unread = true;
+    const parts: Record<string, JsonObject | string | undefined> = {
+      computer,
+      codex: codex === undefined ? undefined : codexInvocationIn(codex),
+      codexKeys: codex === undefined ? undefined : codexKeySwapInvocationIn(codex),
+      card: held?.kind === 'own' ? cardInvocation(held) : undefined,
+    };
+    return { files: Object.fromEntries(Object.entries(parts).filter(([, value]) => value !== undefined)) as Omit<HookFiles, 'local' | 'shared' | 'codexRewritten'>, unread };
   }
 
   /**

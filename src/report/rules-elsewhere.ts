@@ -40,6 +40,7 @@ export async function projectsHolding(
     seen,
     ...(options.leftAlone === undefined ? {} : { leftAlone: options.leftAlone }),
     ...(options.mayHold === undefined ? {} : { mayHold: options.mayHold }),
+    ...(options.invocations === undefined ? {} : { invocations: options.invocations }),
   };
   for (const place of places.slice(0, options.most)) {
     const project = await refuseProjectAbove(files, place, home, walk);
@@ -87,7 +88,7 @@ export interface ProjectRead {
  */
 export async function rulesOfConversation(
   files: FileReader, home: string, model: SessionModel, own: string | undefined, workingDirectory: string,
-  listing: Pick<ProjectWalk, 'seen' | 'mayHold'> = {},
+  listing: Pick<ProjectWalk, 'seen' | 'mayHold' | 'invocations'> = {},
 ): Promise<RulesElsewhere> {
   const root = model.projectRoot.kind === 'known' ? model.projectRoot.path : undefined;
   const places = new Set<string>();
@@ -107,6 +108,7 @@ export async function rulesOfConversation(
     leftAlone: (folder) => leftAlone(folder, workingDirectory, home),
     ...(listing.seen === undefined ? {} : { seen: listing.seen }),
     ...(listing.mayHold === undefined ? {} : { mayHold: listing.mayHold }),
+    ...(listing.invocations === undefined ? {} : { invocations: listing.invocations }),
   });
   return rulesOfProjects(files, home, projects);
 }

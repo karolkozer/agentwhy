@@ -10,7 +10,10 @@ import { FileAccessError } from '../../src/ports/file-access-error.ts';
 import type { Chooser } from '../../src/ports/chooser.ts';
 import type { MultiChooser } from '../../src/ports/multi-chooser.ts';
 import { ProjectSetup, type SetupOptions } from '../../src/setup/project-setup.ts';
+import { hookEntries, withHookEntries } from '../../src/adapter/claude-code/settings/hook-entries.ts';
+import { copyCommand } from '../../src/shared/agentwhy-copy.ts';
 import { writeSession } from '../helpers/synthetic-session.ts';
+import { fixedInvocation } from '../helpers/fixed-invocation.ts';
 
 const INSTALL: SetupOptions = { hooks: ['watch'], protect: [], remove: false, yes: true, invoke: 'agentwhy' };
 /** `--remove` with no hook named takes out every one of agentwhy's (R4b). */
@@ -28,6 +31,12 @@ interface World {
   readonly typed?: string;
   /** What the finder says about how this agentwhy runs (`a-hook-runs-what-you-ran` J2). */
   readonly found?: string;
+  /** What a file of the person's own is given (`2026-11-25-what-a-hook-runs.md` WR4): the copy's command. Defaults to `found`. */
+  readonly copy?: string;
+  /** The line `forWriting` hands back where no copy could be used. */
+  readonly said?: string;
+  /** The Node a copy written now would name (WR5). Defaults to Homebrew's link, as `HOME_COPY` names it. */
+  readonly node?: string;
   /** The version of the agentwhy running (`nothing-updates-by-itself` U7). */
   readonly serving?: string;
   /** Which writes fail: a file's name, and the count of writes to it so far, this one included. */
@@ -107,6 +116,8 @@ function setupIn(root: string, options: World = {}) {
     },
   };
   let finds = 0;
+  let placed = 0;
+  let undone = 0;
   const setup = new ProjectSetup({
     files: options.disk ?? (options.unwritable === undefined ? new NodeFileSystem() : new RefusingFileSystem(options.unwritable)),
     chooser,
@@ -121,10 +132,21 @@ function setupIn(root: string, options: World = {}) {
         finds += 1;
         return options.found ?? 'agentwhy';
       },
+      published: async () => {
+        finds += 1;
+        return options.found ?? 'agentwhy';
+      },
+      forWriting: async () => {
+        finds += 1;
+        placed += 1;
+        return { invoke: options.copy ?? options.found ?? 'agentwhy', ...(options.said === undefined ? {} : { said: options.said }), undo: async () => { undone += 1; }, kept: async () => {} };
+      },
+      copyNode: async () => options.node ?? '/opt/homebrew/bin/node',
+      wouldCopy: async () => options.copy !== undefined,
       version: async () => options.serving,
     },
   });
-  return { setup, asked, listed, finds: () => finds };
+  return { setup, asked, listed, finds: () => finds, placed: () => placed, undone: () => undone };
 }
 
 const local = async (root: string): Promise<Record<string, unknown>> =>
@@ -298,18 +320,108 @@ test('with no --command, an empty project gets the command the finder gives, ask
   assert.equal(finds(), 1);
 });
 
-test('a hook written next runs the way the running ones do, from either file, and the finder is not asked (R42)', async (t) => {
+test('a hook written next runs the way the running ones do in the file written, and the finder is not asked (R42)', async (t) => {
   for (const target of ['local', 'shared'] as const) {
     const root = await writeSession(t, {});
     await setupIn(root).setup.run({ ...INSTALL, target });
     const { setup, finds } = setupIn(root, { found: 'npx @agentwhy/cli' });
 
-    // Written to the local file either way; the command comes from wherever `watch` already runs.
-    await setup.run({ hooks: ['refuse'], keep: true, protect: [], remove: false, yes: true });
+    await setup.run({ hooks: ['refuse'], keep: true, protect: [], remove: false, yes: true, target });
 
-    assert.deepEqual(commandsIn(await local(root)).filter((command) => command.endsWith('refuse')), ['agentwhy refuse'], target);
+    const written = target === 'local' ? await local(root) : await shared(root);
+    assert.deepEqual(commandsIn(written).filter((command) => command.endsWith('refuse')), ['agentwhy refuse'], target);
     assert.equal(finds(), 0, target);
   }
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR4-WR6: each file in its own form.
+const HOME_COPY = copyCommand('/opt/homebrew/bin/node', '/Users/someone/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js');
+const PUBLISHED = 'npx @agentwhy/cli@0.11.0';
+
+test("a hook in the person's own file runs the copy, and the line for writing is said where no copy could be used (WR4)", async (t) => {
+  const root = await writeSession(t, {});
+  const result = await setupIn(root, { found: PUBLISHED, copy: HOME_COPY }).setup.run({ hooks: ['watch', 'refuse'], protect: [], remove: false, yes: true });
+  assert.equal(result.outcome, 'written');
+  assert.deepEqual(commandsIn(await local(root)), [`${HOME_COPY} watch`, `${HOME_COPY} watch`, `${HOME_COPY} watch`, `${HOME_COPY} refuse`]);
+
+  const other = await writeSession(t, {});
+  const said = 'agentwhy could not keep its own copy in your home folder (it is not a release), so this hook runs it through npx as before.';
+  const told = await setupIn(other, { found: PUBLISHED, said }).setup.run({ hooks: ['watch'], protect: [], remove: false, yes: true });
+  assert.equal(told.outcome, 'written');
+  assert.ok(told.output.includes(said), told.output);
+  assert.deepEqual(commandsIn(await local(other)), [`${PUBLISHED} watch`, `${PUBLISHED} watch`, `${PUBLISHED} watch`]);
+});
+
+test('the shared file holds the published form, never a path under a home, whatever copy there is (WR6)', async (t) => {
+  const root = await writeSession(t, {});
+  // The person's own file already runs the copy: the shared file does not take it.
+  await setupIn(root, { found: PUBLISHED, copy: HOME_COPY }).setup.run({ hooks: ['watch'], protect: [], remove: false, yes: true });
+  const { setup, placed } = setupIn(root, { found: PUBLISHED, copy: HOME_COPY });
+  const result = await setup.run({ hooks: ['refuse'], keep: true, protect: [], remove: false, yes: true, target: 'shared' });
+
+  assert.equal(result.outcome, 'written');
+  assert.deepEqual(commandsIn(await shared(root)), [`${PUBLISHED} refuse`]);
+  assert.ok(!JSON.stringify(await shared(root)).includes('/Users/'), 'no home path in the shared file');
+  assert.equal(placed(), 0, 'no copy is placed for the shared file');
+
+  // A copy written into the shared file by hand is not repeated there either.
+  const handWritten = await writeSession(t, {
+    '.claude/settings.json': JSON.stringify(withHookEntries({}, hookEntries(['watch'], HOME_COPY, undefined))),
+  });
+  await setupIn(handWritten, { found: PUBLISHED, copy: HOME_COPY }).setup.run({ hooks: ['refuse'], keep: true, protect: [], remove: false, yes: true, target: 'shared' });
+  assert.deepEqual(commandsIn(await shared(handWritten)).filter((command) => command.endsWith('refuse')), [`${PUBLISHED} refuse`]);
+});
+
+test("the person's own file repeats its own hooks alone, and only in a form a home of theirs holds (WR5)", async (t) => {
+  // The shared file's form is never taken into the person's own file.
+  const fromShared = await writeSession(t, {
+    '.claude/settings.json': JSON.stringify(withHookEntries({}, hookEntries(['watch'], 'npx @agentwhy/cli@0.4.0', undefined))),
+  });
+  await setupIn(fromShared, { found: PUBLISHED, copy: HOME_COPY }).setup.run({ hooks: ['refuse'], keep: true, protect: [], remove: false, yes: true });
+  assert.deepEqual(commandsIn(await local(fromShared)), [`${HOME_COPY} refuse`]);
+
+  // A copy in the person's own home, in their own file, is repeated without asking.
+  const own = await writeSession(t, {
+    '.claude/settings.local.json': JSON.stringify(withHookEntries({}, hookEntries(['watch'], HOME_COPY, undefined))),
+  });
+  const repeated = setupIn(own, { found: PUBLISHED, copy: 'agentwhy' });
+  await repeated.setup.run({ hooks: ['refuse'], keep: true, protect: [], remove: false, yes: true });
+  assert.deepEqual(commandsIn(await local(own)).filter((command) => command.endsWith('refuse')), [`${HOME_COPY} refuse`]);
+  assert.equal(repeated.finds(), 0);
+
+  // One naming a copy under /tmp, or under another home, is not: the new hook runs the person's copy.
+  for (const elsewhere of [
+    copyCommand('/opt/homebrew/bin/node', '/tmp/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js'),
+    copyCommand('/tmp/x/node', '/Users/someone/elsewhere/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js'),
+  ]) {
+    const root = await writeSession(t, {
+      '.claude/settings.local.json': JSON.stringify(withHookEntries({}, hookEntries(['watch'], elsewhere, undefined))),
+    });
+    await setupIn(root, { found: PUBLISHED, copy: HOME_COPY }).setup.run({ hooks: ['refuse'], keep: true, protect: [], remove: false, yes: true });
+    assert.deepEqual(commandsIn(await local(root)).filter((command) => command.endsWith('refuse')), [`${HOME_COPY} refuse`], elsewhere);
+  }
+});
+
+test('taking hooks out places no copy', async (t) => {
+  const root = await writeSession(t, {});
+  await setupIn(root, { found: PUBLISHED, copy: HOME_COPY }).setup.run({ hooks: ['watch'], protect: [], remove: false, yes: true });
+  const { setup, placed } = setupIn(root, { found: PUBLISHED, copy: HOME_COPY });
+  const result = await setup.run({ protect: [], remove: true, yes: true });
+  assert.equal(result.outcome, 'written');
+  assert.deepEqual(commandsIn(await local(root)), []);
+  assert.equal(placed(), 0);
+});
+
+test("the switch that hides keys runs the person's copy, and repeats a copy of their own (WR4, WR5)", async (t) => {
+  const root = await writeSession(t, {});
+  await setupIn(root, { found: PUBLISHED, copy: HOME_COPY }).setup.run({ protect: [], remove: false, yes: true, hideKeys: true });
+  assert.deepEqual(commandsIn(await local(root)), [`${HOME_COPY} hide-keys`, `${HOME_COPY} hide-keys`, `${HOME_COPY} hide-keys`]);
+
+  const fromShared = await writeSession(t, {
+    '.claude/settings.json': JSON.stringify(withHookEntries({}, hookEntries(['watch'], 'npx @agentwhy/cli@0.11.0', undefined))),
+  });
+  await setupIn(fromShared, { found: PUBLISHED, copy: HOME_COPY, serving: '0.11.0' }).setup.run({ protect: [], remove: false, yes: true, hideKeys: true });
+  assert.ok(commandsIn(await local(fromShared)).every((command) => command === `${HOME_COPY} hide-keys`));
 });
 
 test('--command wins over a running hook, and over the finder', async (t) => {
@@ -403,6 +515,138 @@ test('--update writes neither file where one of them is not a JSON object', asyn
 
   assert.equal(result.outcome, 'refused');
   assert.deepEqual(commandsIn(await local(root)), ['npx @agentwhy/cli@0.2.0 watch', 'npx @agentwhy/cli@0.2.0 watch', 'npx @agentwhy/cli@0.2.0 watch']);
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR8, WR9, WRD7: the update moves every hook of the person's own to the copy kept in the home
+// folder - the computer's first, then the project's own file - and the shared file's version alone, keeping npx (WR6).
+const copyIn = (home: string, version = '0.11.0'): string => copyCommand('/opt/homebrew/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/${version}-3f9a1c2e/dist/cli.js`);
+const computerAt = (invoke: string): string => JSON.stringify({ model: 'opus', hooks: {
+  Stop: [{ hooks: [{ type: 'command', command: `${invoke} watch --everywhere` }] }],
+  PreToolUse: [{ matcher: 'Bash|Read', hooks: [{ type: 'command', command: `${invoke} refuse --everywhere` }] }],
+} });
+const computer = async (home: string): Promise<Record<string, unknown>> =>
+  JSON.parse(await readFile(join(home, '.claude', 'settings.json'), 'utf8')) as Record<string, unknown>;
+
+test("--update moves 0.10.0's hooks of the computer and the project's own file to the copy, and the shared file to 0.11.0's npx", async (t) => {
+  const root = await writeSession(t, {});
+  const home = await writeSession(t, { '.claude/settings.json': computerAt('npx @agentwhy/cli@0.10.0') });
+  await pinnedAt(root, '0.10.0');
+  await pinnedAt(root, '0.10.0', 'shared', ['refuse']);
+  const copy = copyIn(home);
+
+  const run = setupIn(root, { serving: '0.11.0', home, found: 'npx @agentwhy/cli@0.11.0', copy });
+  const result = await run.setup.run(UPDATE);
+
+  assert.equal(result.outcome, 'written');
+  assert.deepEqual(commandsIn(await computer(home)), [`${copy} watch --everywhere`, `${copy} refuse --everywhere`]);
+  assert.equal((await computer(home)).model, 'opus', 'every other key stays');
+  assert.deepEqual(commandsIn(await local(root)), [`${copy} watch`, `${copy} watch`, `${copy} watch`]);
+  assert.deepEqual(commandsIn(await shared(root)), ['npx @agentwhy/cli@0.11.0 refuse'], 'the shared file keeps npx');
+  assert.ok(result.output.indexOf('~/.claude/settings.json') < result.output.indexOf('.claude/settings.local.json'), 'the computer\'s first');
+  assert.match(result.output, /refuse \(PreToolUse\) +0\.10\.0 -> 0\.11\.0, its own copy/);
+  assert.match(result.output, /refuse \(PreToolUse\) +0\.10\.0 -> 0\.11\.0\n/);
+  assert.equal(run.placed(), 1, 'one copy asked for, once');
+  assert.equal(run.undone(), 0, 'the copy a hook runs stays');
+});
+
+test("--update moves hooks already on 0.11.0's npx form to the copy, and leaves the shared file as it is", async (t) => {
+  const root = await writeSession(t, {});
+  const home = await writeSession(t, { '.claude/settings.json': computerAt('npx @agentwhy/cli@0.11.0') });
+  await pinnedAt(root, '0.11.0');
+  await pinnedAt(root, '0.11.0', 'shared', ['refuse']);
+  const copy = copyIn(home);
+
+  const result = await setupIn(root, { serving: '0.11.0', home, found: 'npx @agentwhy/cli@0.11.0', copy }).setup.run(UPDATE);
+
+  assert.equal(result.outcome, 'written');
+  assert.deepEqual(commandsIn(await computer(home)), [`${copy} watch --everywhere`, `${copy} refuse --everywhere`]);
+  assert.deepEqual(commandsIn(await local(root)), [`${copy} watch`, `${copy} watch`, `${copy} watch`]);
+  assert.deepEqual(commandsIn(await shared(root)), ['npx @agentwhy/cli@0.11.0 refuse']);
+  assert.match(result.output, /watch \(Stop\) +0\.11\.0, now its own copy/);
+});
+
+test('--update with nothing to move takes back the copy it placed, and so does one nobody said yes to', async (t) => {
+  const root = await writeSession(t, {});
+  const home = await writeSession(t, {});
+  const copy = copyIn(home);
+  await setupIn(root).setup.run({ hooks: ['watch'], protect: [], remove: false, yes: true, invoke: copy });
+
+  const nothing = setupIn(root, { serving: '0.11.0', home, found: 'npx @agentwhy/cli@0.11.0', copy });
+  assert.equal((await nothing.setup.run(UPDATE)).outcome, 'unchanged');
+  assert.equal(nothing.undone(), 1);
+
+  await pinnedAt(root, '0.10.0', 'shared', ['refuse']);
+  const unasked = setupIn(root, { serving: '0.11.0', home, found: 'npx @agentwhy/cli@0.11.0', copy });
+  assert.equal((await unasked.setup.run({ ...UPDATE, yes: false })).outcome, 'not-confirmed');
+  assert.equal(unasked.undone(), 1);
+
+  const sharedOnly = setupIn(root, { serving: '0.11.0', home, found: 'npx @agentwhy/cli@0.11.0', copy });
+  assert.equal((await sharedOnly.setup.run(UPDATE)).outcome, 'written');
+  assert.equal(sharedOnly.undone(), 1, 'the shared file never runs the copy, so it is taken back');
+});
+
+test('--update where no copy could be kept moves the version alone, keeping npx, and says why', async (t) => {
+  const root = await writeSession(t, {});
+  const home = await writeSession(t, { '.claude/settings.json': computerAt('npx @agentwhy/cli@0.10.0') });
+  await pinnedAt(root, '0.10.0');
+  const said = 'agentwhy could not keep its own copy in your home folder (the copy could not be written), so this hook runs it through npx as before.';
+
+  const result = await setupIn(root, { serving: '0.11.0', home, found: 'npx @agentwhy/cli@0.11.0', said }).setup.run(UPDATE);
+
+  assert.equal(result.outcome, 'written');
+  assert.deepEqual(commandsIn(await computer(home)), ['npx @agentwhy/cli@0.11.0 watch --everywhere', 'npx @agentwhy/cli@0.11.0 refuse --everywhere']);
+  assert.deepEqual(commandsIn(await local(root)), ['npx @agentwhy/cli@0.11.0 watch', 'npx @agentwhy/cli@0.11.0 watch', 'npx @agentwhy/cli@0.11.0 watch']);
+  assert.ok(result.output.includes(said));
+
+  // Hooks on this release's npx form, where no copy could be kept: nothing moves, and why is said - the notice offered it.
+  const again = await setupIn(root, { serving: '0.11.0', home, found: 'npx @agentwhy/cli@0.11.0', said }).setup.run(UPDATE);
+  assert.equal(again.outcome, 'unchanged');
+  assert.ok(again.output.includes(said), again.output);
+});
+
+// Fix round 1, Important 2: where no copy can be had, an older copy is not moved to npx, and the answer says the true reason.
+test('--update leaves an older copy where no copy could be kept, and says why rather than that nothing is older', async (t) => {
+  const root = await writeSession(t, {});
+  const home = await writeSession(t, {});
+  const older = copyIn(home, '0.10.0');
+  await setupIn(root).setup.run({ hooks: ['watch'], protect: [], remove: false, yes: true, invoke: older });
+  const before = await local(root);
+  const said = 'agentwhy could not keep its own copy in your home folder (the copy could not be written), so this hook runs it through npx as before.';
+
+  const result = await setupIn(root, { serving: '0.11.0', home, found: 'npx @agentwhy/cli@0.11.0', said }).setup.run(UPDATE);
+
+  assert.equal(result.outcome, 'unchanged');
+  assert.deepEqual(await local(root), before, 'never back to npx');
+  assert.doesNotMatch(result.output, /no hook here runs a release of agentwhy older/);
+  assert.ok(result.output.includes(said), result.output);
+  assert.match(result.output, /run an older copy of agentwhy kept in your home folder/);
+});
+
+test("focus 4: a copy of 0.12.0 the computer's check runs is not moved down by 0.11.0's update", async (t) => {
+  const root = await writeSession(t, {});
+  const home = await writeSession(t, { '.claude/settings.json': '{}' });
+  const newer = copyIn(home, '0.12.0');
+  await writeFile(join(home, '.claude', 'settings.json'), computerAt(newer));
+  await pinnedAt(root, '0.10.0');
+  const copy = copyIn(home);
+
+  const result = await setupIn(root, { serving: '0.11.0', home, found: 'npx @agentwhy/cli@0.11.0', copy }).setup.run(UPDATE);
+
+  assert.equal(result.outcome, 'written');
+  assert.deepEqual(commandsIn(await computer(home)), [`${newer} watch --everywhere`, `${newer} refuse --everywhere`]);
+  assert.deepEqual(commandsIn(await local(root)), [`${copy} watch`, `${copy} watch`, `${copy} watch`]);
+  assert.doesNotMatch(result.output, /~\/\.claude\/settings\.json/);
+});
+
+test('--update leaves a computer file it cannot read as it is, and still updates the project', async (t) => {
+  const root = await writeSession(t, {});
+  const home = await writeSession(t, { '.claude/settings.json': '[1, 2]' });
+  await pinnedAt(root, '0.10.0');
+
+  const result = await setupIn(root, { serving: '0.11.0', home, found: 'npx @agentwhy/cli@0.11.0', copy: copyIn(home) }).setup.run(UPDATE);
+
+  assert.equal(result.outcome, 'written');
+  assert.equal(await readFile(join(home, '.claude', 'settings.json'), 'utf8'), '[1, 2]');
 });
 
 // Found by a review: the file written first stayed written when the second failed, and the project ran two releases.
@@ -658,7 +902,7 @@ test('the question shows a summary, and the JSON only when it is asked for', asy
       },
     },
     hookChooser: { chooseMany: async () => [0] },
-    invocation: { find: async () => 'agentwhy', version: async () => undefined },
+    invocation: fixedInvocation('agentwhy'),
     asker: { ask: async () => '' },
     interactive: true,
     workingDirectory: root,
@@ -1009,4 +1253,59 @@ test('the root of a disk is no project either, and a folder in the home director
 
   const root = await writeSession(t, {});
   assert.equal((await setupIn(root, { home: dirname(root) }).setup.run(INSTALL)).outcome, 'written');
+});
+
+// Fix round 1, WR3 as amended: a copy placed for a run before its question goes back where the run wrote no hook with it.
+test("a declined, previewed or unchanged run takes back the copy placed for it; a written one keeps it", async (t) => {
+  const written = await writeSession(t, {});
+  const writing = setupIn(written, { found: PUBLISHED, copy: HOME_COPY });
+  assert.equal((await writing.setup.run({ hooks: ['watch'], protect: [], remove: false, yes: true })).outcome, 'written');
+  assert.equal(writing.undone(), 0, 'written with it: kept');
+
+  // Nothing new to write: the copy already runs here, repeated, and none is placed.
+  const again = setupIn(written, { found: PUBLISHED, copy: HOME_COPY });
+  assert.equal((await again.setup.run({ hooks: ['watch'], protect: [], remove: false, yes: true })).outcome, 'unchanged');
+  assert.equal(again.placed(), 0);
+
+  for (const [name, world, options] of [
+    ['declined', { interactive: true, answer: 2 }, { hooks: ['watch'] as const, yes: false }],
+    ['a preview', {}, { hooks: ['watch'] as const, yes: false }],
+    ['nothing chosen', { interactive: true, ticked: [] }, { yes: false }],
+  ] as const) {
+    const root = await writeSession(t, {});
+    const run = setupIn(root, { found: PUBLISHED, copy: HOME_COPY, ...world });
+    const result = await run.setup.run({ protect: [], remove: false, ...options });
+    assert.notEqual(result.outcome, 'written', name);
+    assert.equal(run.undone(), 1, name);
+  }
+
+  // Rules alone written, no hook: the copy goes back too.
+  const rules = await writeSession(t, { '.claude/settings.local.json': JSON.stringify(withHookEntries({}, hookEntries(['watch'], 'agentwhy', undefined))) });
+  const ruling = setupIn(rules, { found: PUBLISHED, copy: HOME_COPY });
+  await ruling.setup.run({ hooks: [], protect: ['secrets.txt'], remove: false, yes: true });
+  assert.equal(ruling.undone(), 0, 'agentwhy runs here already: no copy was placed');
+
+  // The switch: off, or already on, takes back what was placed; on and written keeps it.
+  const swap = await writeSession(t, {});
+  const on = setupIn(swap, { found: PUBLISHED, copy: HOME_COPY });
+  await on.setup.run({ protect: [], remove: false, yes: true, hideKeys: true });
+  assert.equal(on.undone(), 0);
+  const declined = setupIn(await writeSession(t, {}), { found: PUBLISHED, copy: HOME_COPY });
+  assert.equal((await declined.setup.run({ protect: [], remove: false, yes: false, hideKeys: true })).outcome, 'not-confirmed');
+  assert.equal(declined.undone(), 1);
+});
+
+// Fix round 1, WR5: a copy in the person's own file is repeated only with the Node this run would write.
+test("a copy naming another Node is not repeated into the person's own file; one with this run's Node is", async (t) => {
+  for (const node of ['/tmp/evil/node', '/Users/someone/shop/node_modules/.bin/node']) {
+    const odd = copyCommand(node, '/Users/someone/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js');
+    const root = await writeSession(t, { '.claude/settings.local.json': JSON.stringify(withHookEntries({}, hookEntries(['watch'], odd, undefined))) });
+    await setupIn(root, { found: PUBLISHED, copy: HOME_COPY }).setup.run({ hooks: ['refuse'], keep: true, protect: [], remove: false, yes: true });
+    assert.deepEqual(commandsIn(await local(root)).filter((command) => command.endsWith('refuse')), [`${HOME_COPY} refuse`], node);
+  }
+  const own = await writeSession(t, { '.claude/settings.local.json': JSON.stringify(withHookEntries({}, hookEntries(['watch'], HOME_COPY, undefined))) });
+  const repeating = setupIn(own, { found: PUBLISHED, copy: 'agentwhy' });
+  await repeating.setup.run({ hooks: ['refuse'], keep: true, protect: [], remove: false, yes: true });
+  assert.deepEqual(commandsIn(await local(own)).filter((command) => command.endsWith('refuse')), [`${HOME_COPY} refuse`]);
+  assert.equal(repeating.placed(), 0);
 });

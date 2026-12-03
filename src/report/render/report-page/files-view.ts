@@ -155,7 +155,7 @@ function tierOf(row: FileRow): number {
  * maintainer, 2026-09-25) - with what was done said first and what to do under it, and no Fix it. An everyday file, of
  * which the model holds no steps, and a private one the flows name nowhere keep the simple window (P37).
  */
-export function fileWindows(rows: readonly FileRow[], protectKeys: ReadonlyMap<string, number>, report: ReportModel, clock: Clock, names: FileNames, uncovered?: string, untold?: string): string {
+export function fileWindows(rows: readonly FileRow[], protectKeys: ReadonlyMap<string, number>, report: ReportModel, clock: Clock, names: FileNames, uncovered?: Uncovered, untold?: string): string {
   return rows.map((row, key) => {
     if (row.item !== undefined) return '';
     // `the-same-window-for-every-file` EF7: the window follows what the model holds for the row, not whether the file is
@@ -218,14 +218,14 @@ function nextWords(row: FileRow): string {
  * What protects a private file, in its window's words: the computer's rule, or the project's the file is in (RW8). Where
  * agentwhy's protection does not reach this conversation's AI, an answer that promised it names that AI instead (CP20).
  */
-export function protectionWords(row: FileRow, uncovered?: string, untold?: string): string {
+export function protectionWords(row: FileRow, uncovered?: Uncovered, untold?: string): string {
   const key = row.protection !== 'yes' ? 'fl.w.prot.' + row.protection
     : row.everywhere === true ? 'fl.w.prot.computer' : row.elsewhere !== undefined ? 'fl.w.prot.elsewhere' : 'fl.w.prot.yes';
   const named = uncovered !== undefined && PROMISED.has(key);
   const project = e(row.elsewhere ?? '');
   // A tracked read of an AI agentwhy says nothing of in the chat is said as seen in the report alone.
   if (!named && untold !== undefined && key === 'fl.w.prot.told') return inLanguages((t) => t('nt.' + key, { ai: e(untold) }));
-  return inLanguages((t) => (named ? t('nc.' + key, { ai: e(uncovered), project }) : t(key, { project })));
+  return inLanguages((t) => (named ? t(uncovered.words + '.' + key, { ai: e(uncovered.ai), project }) : t(key, { project })));
 }
 
 /** The look of a private file in its row, said of that one file (P35). */
@@ -452,7 +452,7 @@ function actionCell(row: FileRow): string {
 }
 
 /** P37: a file with nothing on the to-do list - what the AI did, whether it is protected, and what to do. */
-function fileWindow(row: FileRow, key: number, protectKeys: ReadonlyMap<string, number>, names: FileNames, uncovered?: string, untold?: string): string {
+function fileWindow(row: FileRow, key: number, protectKeys: ReadonlyMap<string, number>, names: FileNames, uncovered?: Uncovered, untold?: string): string {
   const id = 'file-' + key;
   const label = (k: string): string => inLanguages((t) => t(k));
   const did = didKey(row);
@@ -685,11 +685,25 @@ export const FILES_VIEW_STYLE = String.raw`
 const PROMISED: ReadonlySet<string> = new Set(['fl.w.prot.yes', 'fl.w.prot.computer', 'fl.w.prot.elsewhere', 'fl.w.prot.told']);
 
 /**
- * The AI this conversation was with, where agentwhy's protection does not reach it; absent where it does - by itself, or
- * through a check of agentwhy's read as running when the page was written (CB10).
+ * The AI a page names where agentwhy's protection does not reach it, and in which words: `nc`, not covered (CP20); `gc`, its
+ * check written but not running - it runs a copy of agentwhy that is gone (`2026-11-25-what-a-hook-runs.md` WR10), said as
+ * Settings says it, with Put it back; `uv`, a check on a Node agentwhy did not set up, which it cannot vouch for: set up again;
+ * `uk`, a check whose state could not be read, which agentwhy cannot say runs.
  */
-export function uncoveredAi(report: ReportModel, checkRuns?: boolean): string | undefined {
-  return PROTECTION_REACHES[report.scope.provider] || checkRuns === true ? undefined : PROVIDER_NAMES[report.scope.provider];
+export interface Uncovered {
+  readonly ai: string;
+  readonly words: 'nc' | 'gc' | 'uv' | 'uk';
+}
+
+/**
+ * The AI this conversation was with, where agentwhy's protection does not reach it; absent where it does - by itself, or
+ * through a check of agentwhy's read as running when the page was written (CB10). WR10: `checkGone`, read when the page was
+ * written, is a check that does not run - its copy is gone - and the page promises nothing of it, whatever AI it is.
+ */
+export function uncoveredAi(report: ReportModel, checkRuns?: boolean, checkGone?: 'gone' | 'unvouched' | 'unknown'): Uncovered | undefined {
+  const ai = PROVIDER_NAMES[report.scope.provider];
+  if (checkGone !== undefined) return { ai, words: checkGone === 'gone' ? 'gc' : checkGone === 'unvouched' ? 'uv' : 'uk' };
+  return PROTECTION_REACHES[report.scope.provider] || checkRuns === true ? undefined : { ai, words: 'nc' };
 }
 
 /** The AI this conversation was with, where agentwhy does not tell the person in the chat that it read a tracked file. */

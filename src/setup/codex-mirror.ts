@@ -3,13 +3,15 @@
 import { join } from 'node:path';
 import { SETTINGS_FILES } from '../adapter/claude-code/contract/settings.ts';
 import { installedHooks } from '../adapter/claude-code/settings/hook-entries.ts';
-import { pinnedOlderThan } from '../adapter/claude-code/settings/hook-entries.ts';
+import { pinnedNewerThan, pinnedOlderThan } from '../adapter/claude-code/settings/hook-entries.ts';
 import { POST_TOOL_USE, PROJECT_HOOKS, USER_HOOKS } from '../adapter/codex/contract/hooks.ts';
 import {
   agentwhyCodexEntries,
   approvedCodexEntries,
+  codexInvocationIn,
   codexKeySwapCommand,
   codexKeySwapIn,
+  codexKeySwapInvocationIn,
   codexRefuseCommand,
   codexRefuseIn,
   codexStopCommand,
@@ -28,9 +30,13 @@ import { FileAccessError } from '../ports/file-access-error.ts';
 import type { FileReader } from '../ports/file-reader.ts';
 import type { FileReplacer } from '../ports/file-replacer.ts';
 import type { FileWriter } from '../ports/file-writer.ts';
+import { copyOf } from '../shared/agentwhy-copy.ts';
 import { parseJsonObject, type JsonObject } from '../shared/json.ts';
-import { isPlainInvocation } from '../shared/plain-invocation.ts';
 import type { SetupOptions, SetupOutcome, SetupResult, SetupUseCase } from './project-setup.ts';
+import { notAProject } from './not-a-project.ts';
+import { keptByUpdate, repeated } from './repeated.ts';
+import { saidOnce } from './said-once.ts';
+import { settleCopy } from './settle-copy.ts';
 
 export interface CodexMirrorDependencies {
   /** The setup whose Claude Code settings this one follows: `ProjectSetup`, with the choosers of where it runs. */
@@ -43,6 +49,11 @@ export interface CodexMirrorDependencies {
   /** The home directory, where the person's own Codex files are (AO1). */
   readonly home: string;
   readonly invocation: AgentwhyInvocation;
+  /**
+   * `2026-11-25-what-a-hook-runs.md` WR10: where a copy Codex's check or key swap runs is looked for - one that is gone is never
+   * repeated or kept by an update, and is rewritten with `forWriting()`'s answer. Absent: every copy is read as there.
+   */
+  readonly directories?: DirectoryReader;
   /** Whether Codex is used on this computer: its `~/.codex` folder exists (CK6, AO8). */
   readonly codexOnThisComputer: () => Promise<boolean>;
   /** AO14: a command is tried once, as Codex will run it, before it is written. Absent: nothing is written to `~/.codex`. */
@@ -90,6 +101,15 @@ const KEYS_IN_CODEX =
 const KEYS_COST = 'It runs after every Codex shell command on this computer: about 35 milliseconds where agentwhy is run directly, a fifth of a second through npx.';
 /** CHD4: a switch turned off in one project leaves Codex's hook, which other projects may need. */
 const KEYS_STAY = `Codex: agentwhy's hook that hides keys stays in ~/${USER_HOOKS.directory}/${USER_HOOKS.file} - other projects may have this switch on, and it hides nothing where it is off. To take it out of Codex: agentwhy init --remove --hide-keys --codex`;
+
+/** The command a hook is written with, and how to take back a copy placed for it (WR3 as amended). */
+type Writing = { readonly invoke: string; readonly said?: string; readonly undo?: () => Promise<void>; readonly kept?: () => Promise<void> };
+
+/** One run's copy: placed for its trial before the yes, and whether a hook was then written with it. */
+interface CopyOfRun {
+  writing?: Writing;
+  used: boolean;
+}
 
 /** What a hooks file holds as read: absent, an object, or a file this will not rewrite. */
 type ReadHooks = { readonly kind: 'absent' } | { readonly kind: 'object'; readonly file: JsonObject } | { readonly kind: 'broken' | 'unreadable' };
@@ -157,6 +177,16 @@ export class CodexMirror implements SetupUseCase {
    * alone filed - never the check's, which this run did not try. `onlyWhereHeld`: an update's, re-pinning one already there.
    */
   async #keySwapOn(options: SetupOptions, onlyWhereHeld: boolean): Promise<SetupResult | undefined> {
+    const run: CopyOfRun = { used: false };
+    try {
+      return await this.#keySwapPlaced(options, onlyWhereHeld, run);
+    } finally {
+      // WR3 as amended: a copy placed for the trial before the yes goes back where no hook was written with it.
+      await settleCopy(run.writing, run.used);
+    }
+  }
+
+  async #keySwapPlaced(options: SetupOptions, onlyWhereHeld: boolean, run: CopyOfRun): Promise<SetupResult | undefined> {
     if (!(await this.#dependencies.codexOnThisComputer())) {
       return options.codex === true ? refused(`there is no ~/${USER_HOOKS.directory} folder, so Codex is not used on this computer and nothing was written for it.`) : undefined;
     }
@@ -171,7 +201,11 @@ export class CodexMirror implements SetupUseCase {
     if (read.user.kind === 'absent' && tomlDefinesHooks(read.config)) {
       return refused(`${WHERE_CONFIG} defines Codex's hooks itself, so agentwhy did not create ${WHERE_USER} beside it - Codex would load both and warn about it.`);
     }
-    const command = codexKeySwapCommand(await this.#keySwapInvocation(options, userFile));
+    const writing = await this.#keySwapInvocation(options, userFile);
+    run.writing = writing;
+    // As the check's: a newer release kept with a Node this run would not write is neither written nor approved.
+    if (await this.#keptUnvouched(options, writing.invoke, codexKeySwapInvocationIn(userFile))) return undefined;
+    const command = codexKeySwapCommand(writing.invoke);
     const placed = withCodexKeySwap(userFile, command);
     const hooksChange = JSON.stringify(placed.file) !== JSON.stringify(userFile);
     const wanted = this.#approvalsOfEntries(keySwapCodexEntries(placed.file).slice(0, 1), read.userPath);
@@ -202,14 +236,16 @@ export class CodexMirror implements SetupUseCase {
       '  Everything else in these files stays. The hooks file is rewritten as two-space JSON.',
     ];
     const done = codexKeySwapIn(userFile) === undefined
-      ? `Codex: its hook that hides keys is in ${WHERE_USER}, approved in ${WHERE_CONFIG} - its own entry and nothing else. ${KEYS_IN_CODEX}`
+      ? `${saidOf(writing)}Codex: its hook that hides keys is in ${WHERE_USER}, approved in ${WHERE_CONFIG} - its own entry and nothing else. ${KEYS_IN_CODEX}`
       : hooksChange
-        ? `Codex: agentwhy's hook that hides keys in ${WHERE_USER} changed, and agentwhy approved it again (${WHERE_CONFIG}).`
+        ? `${saidOf(writing)}Codex: agentwhy's hook that hides keys in ${WHERE_USER} changed, and agentwhy approved it again (${WHERE_CONFIG}).`
         : `Codex: the approval of agentwhy's hook that hides keys in ${WHERE_CONFIG} was brought up to date with ${WHERE_USER}.`;
-    return this.#write(options, read, {
+    const result = await this.#write(options, read, {
       ...(configChange ? { config: { before: read.config, edit } } : {}),
       ...(hooksChange ? { hooks: placed.file } : {}),
     }, plan, [done]);
+    run.used = hooksChange && result.outcome === 'written';
+    return result;
   }
 
   /** CHD4: off, the hook stays and that is said; with `--codex`, it and its approval come out of the person's two files. */
@@ -253,16 +289,18 @@ export class CodexMirror implements SetupUseCase {
   }
 
   /**
-   * AO9, KR1: what the switch's hook runs - `--command` where given; else the one already written, unless it names agentwhy in
-   * no plain words (J4), the run is an update, or it is pinned to a release older than this one, which answers `hide-keys
-   * --codex` with a usage error: in Codex that is exit 2, which would hand the AI the error in place of every result.
+   * AO9, KR1: what the switch's hook runs - `--command` where given; else the one already written, unless it is in no form a
+   * file of the person's own repeats (`isRepeatable`, `2026-11-25-what-a-hook-runs.md` WR5), the run is an update, or it is
+   * pinned to a release older than this one, which answers `hide-keys --codex` with a usage error: in Codex that is exit 2,
+   * which would hand the AI the error in place of every result. Else the copy (WR4), or the published form and why.
    */
-  async #keySwapInvocation(options: SetupOptions, userFile: JsonObject): Promise<string> {
-    if (options.invoke !== undefined) return options.invoke;
-    const mine = await this.#dependencies.invocation.find();
-    const existing = codexKeySwapIn(userFile)?.replace(/\s+hide-keys\s+--codex(?:\s.*)?$/, '');
-    if (existing === undefined || options.update === true || !isPlainInvocation(existing)) return mine;
-    return pinnedOlderThan(existing, await this.#dependencies.invocation.version()) ? mine : existing;
+  async #keySwapInvocation(options: SetupOptions, userFile: JsonObject): Promise<Writing> {
+    if (options.invoke !== undefined) return { invoke: options.invoke };
+    const { invocation, home } = this.#dependencies;
+    const existing = codexKeySwapInvocationIn(userFile);
+    if (existing !== undefined && options.update !== true && (await repeated(existing, home, invocation, this.#dependencies.directories)) && !pinnedOlderThan(existing, await invocation.version(), home)) return { invoke: existing };
+    if (existing !== undefined && options.update === true && (await this.#keptByUpdate(existing))) return { invoke: existing };
+    return this.#writingFor(options, existing);
   }
 
   /** AO14 for the switch's hook: run once as Codex will, after a command that printed no key - it must answer nothing, exit 0. */
@@ -289,6 +327,9 @@ export class CodexMirror implements SetupUseCase {
     const migrate = projectCleaned !== undefined && projectCleaned.removed > 0 ? projectCleaned.file : undefined;
 
     if (options.remove && options.codex === true) return this.#removal(options, read, migrate);
+    // `2026-11-25-what-a-hook-runs.md` WR9: an update moves the check where it is held - it runs in every project, this one with
+    // no refuse of its own too - and writes none where none is (U7).
+    if (options.update === true) return read.user.kind === 'object' && codexRefuseIn(read.user.file) !== undefined ? this.#install(options, read, migrate) : undefined;
     if (!(await this.#refuseRuns(options))) {
       // Nothing for Codex to follow here. The computer-wide check stays for the other projects (AOD4): said on a remove.
       const userFile = read.user.kind === 'object' ? read.user.file : {};
@@ -306,6 +347,16 @@ export class CodexMirror implements SetupUseCase {
 
   /** AO1-AO4, AO9, AO14: one approved pair in the person's file, tried first; the project's copy out. */
   async #install(options: SetupOptions, read: Read, migrate: JsonObject | undefined): Promise<SetupResult | undefined> {
+    const run: CopyOfRun = { used: false };
+    try {
+      return await this.#installPlaced(options, read, migrate, run);
+    } finally {
+      // WR3 as amended: a copy placed for the trial before the yes goes back where no hook was written with it.
+      await settleCopy(run.writing, run.used);
+    }
+  }
+
+  async #installPlaced(options: SetupOptions, read: Read, migrate: JsonObject | undefined, run: CopyOfRun): Promise<SetupResult | undefined> {
     if (read.user.kind === 'broken' || read.user.kind === 'unreadable') {
       return refused(`${WHERE_USER} ${read.user.kind === 'broken' ? 'is not a JSON object' : 'could not be read'}, so agentwhy's check was not written to it.`);
     }
@@ -314,9 +365,12 @@ export class CodexMirror implements SetupUseCase {
       return refused(`${WHERE_CONFIG} defines Codex's hooks itself, so agentwhy did not create ${WHERE_USER} beside it - Codex would load both and warn about it. Adding agentwhy's check to ${WHERE_CONFIG} is not built.`);
     }
     const userFile = read.user.kind === 'object' ? read.user.file : {};
-    const invoke = await this.#invocationFor(options, userFile);
-    const refuse = codexRefuseCommand(invoke, undefined, this.#dependencies.platform);
-    const stop = codexStopCommand(invoke);
+    const writing = await this.#invocationFor(options, userFile);
+    run.writing = writing;
+    // An update keeps a newer release whatever its Node (focus 4), but agentwhy never writes or approves a Node this run would not.
+    if (await this.#keptUnvouched(options, writing.invoke, codexInvocationIn(userFile))) return undefined;
+    const refuse = codexRefuseCommand(writing.invoke, undefined, this.#dependencies.platform);
+    const stop = codexStopCommand(writing.invoke);
     const paired = withOwnPair(userFile, refuse, stop);
     const hooksChange = JSON.stringify(paired.file) !== JSON.stringify(userFile);
     const wanted = this.#approvalsOf(paired.file, read.userPath);
@@ -362,14 +416,17 @@ export class CodexMirror implements SetupUseCase {
         : configChange
           ? `Codex: agentwhy's approval in ${WHERE_CONFIG} was brought up to date with ${WHERE_USER}.`
           : undefined;
-    return this.#write(options, read, {
+    const result = await this.#write(options, read, {
       ...(configChange ? { config: { before: read.config, edit } } : {}),
       ...(hooksChange ? { hooks: paired.file } : {}),
       ...(migrate === undefined ? {} : { project: migrate }),
     }, plan, [
+      ...(hooksChange && writing.said !== undefined ? [writing.said] : []),
       ...(userLine === undefined ? [] : [userLine]),
       ...(migrate === undefined ? [] : [`Codex: agentwhy's old entries are out of ${WHERE_PROJECT}.`]),
     ]);
+    run.used = hooksChange && result.outcome === 'written';
+    return result;
   }
 
   /** AO7: `--remove --codex` - agentwhy's entries and their approvals out of the person's two files, and the project's copy. */
@@ -477,19 +534,64 @@ export class CodexMirror implements SetupUseCase {
   /**
    * AO9: a new check runs the agentwhy doing this setup - `--command` where given. One already in the person's file
    * is kept as it is unless `--command` names one or the run is an update, so projects set up by different releases
-   * do not rewrite each other's check on every write; `init --update` anywhere re-pins it (U7). Kept only where it
-   * names agentwhy in plain words (J4).
+   * do not rewrite each other's check on every write; `init --update` anywhere re-pins it (U7). Kept only where it is in a
+   * form a file of the person's own repeats (`repeated`, WR5): `agentwhy`, the pinned `npx` form, or a copy in their own
+   * home naming this run's Node. A new one runs the copy (WR4), or the published form and the line saying why.
    */
-  async #invocationFor(options: SetupOptions, userFile: JsonObject): Promise<string> {
-    if (options.invoke !== undefined) return options.invoke;
-    const mine = await this.#dependencies.invocation.find();
-    const existing = codexRefuseIn(userFile)?.replace(/\s+refuse\s+--codex(?:\s.*)?$/, '');
+  async #invocationFor(options: SetupOptions, userFile: JsonObject): Promise<Writing> {
+    if (options.invoke !== undefined) return { invoke: options.invoke };
+    const { invocation, home } = this.#dependencies;
     // AO9, J4: `codexRefuseIn` knows agentwhy's entry by the words `refuse --codex` anywhere in its command, so
     // whatever stands before them was taken as the invocation - run by #tryBoth through a login shell before AO8's
     // consent, then written as agentwhy's own entry and approved, which opens Codex's own gate (CKB5) from outside.
-    // The same test reads Claude Code's settings (`hook-entries.ts`); `--command` above is the person's own word.
-    if (existing !== undefined && !isPlainInvocation(existing)) return mine;
-    return existing === undefined || options.update === true ? mine : existing;
+    // `--command` above is the person's own word.
+    const existing = codexInvocationIn(userFile);
+    if (existing !== undefined && options.update !== true && (await repeated(existing, home, invocation, this.#dependencies.directories))) return { invoke: existing };
+    if (existing !== undefined && options.update === true && (await this.#keptByUpdate(existing))) return { invoke: existing };
+    return this.#writingFor(options, existing);
+  }
+
+  /**
+   * U7, `2026-11-25-what-a-hook-runs.md` WR9: an update keeps what it does not move - a newer release (focus 4), or a form that names
+   * none - where it is in a form a file of the person's own repeats (`repeated`, WR5); everything else runs this release's copy.
+   */
+  async #keptByUpdate(existing: string): Promise<boolean> {
+    const { invocation, home } = this.#dependencies;
+    const version = await invocation.version();
+    return version !== undefined && (await keptByUpdate(existing, version, home, invocation, true, this.#dependencies.directories));
+  }
+
+  /**
+   * An update kept what is there only because it is a newer release (focus 4): agentwhy vouches only for a copy of its own home
+   * naming the Node this run would write (`repeated`, WR5) - never for a newer `npx` form, which starts no file agentwhy placed,
+   * nor for a Node it did not write. So nothing of it is written, tried or approved, and it reads `stale`.
+   */
+  async #keptUnvouched(options: SetupOptions, invoke: string, existing: string | undefined): Promise<boolean> {
+    const { invocation, home } = this.#dependencies;
+    if (options.update !== true || existing === undefined || invoke !== existing) return false;
+    const version = await invocation.version();
+    if (version === undefined || !pinnedNewerThan(existing, version, home)) return false;
+    return copyOf(existing, home) === undefined || !(await repeated(existing, home, invocation, this.#dependencies.directories));
+  }
+
+  /** The copy (WR4) - except that an update never moves an older copy of the person's own back to `npx` where none can be had. */
+  async #writingFor(options: SetupOptions, existing: string | undefined): Promise<Writing> {
+    const { invocation, home } = this.#dependencies;
+    const writing = await invocation.forWriting(this.#project());
+    if (options.update !== true || existing === undefined || copyOf(writing.invoke) !== undefined || copyOf(existing, home) === undefined) return writing;
+    if (!(await repeated(existing, home, invocation, this.#dependencies.directories))) return writing;
+    await writing.undo?.();
+    return { invoke: existing };
+  }
+
+  /**
+   * The project a copy is placed for, whose own package is never copied (WR1): the working directory, unless it is the home
+   * folder or a disk's root - no project (`which-project` V8), as on the computer-wide path, where every package installed
+   * under the home would otherwise read as the project's own.
+   */
+  #project(): string | undefined {
+    const { workingDirectory, home } = this.#dependencies;
+    return notAProject(workingDirectory, home) === undefined ? workingDirectory : undefined;
   }
 
   /** The approvals of agentwhy's pair as this file holds it: the first entry of each event, as `withOwnPair` keeps it. */
@@ -612,7 +714,7 @@ export class CodexMirror implements SetupUseCase {
 /** A run's result with Codex's part after it: written where either wrote, and each said in turn. */
 function joinedWith(result: SetupResult, codex: SetupResult): SetupResult {
   const outcome: SetupOutcome = result.outcome === 'unchanged' && codex.outcome === 'written' ? 'written' : result.outcome;
-  return { outcome, output: `${result.output}${result.output.endsWith('\n') || result.output === '' ? '' : '\n'}\n${codex.output}` };
+  return { outcome, output: `${result.output}${result.output.endsWith('\n') || result.output === '' ? '' : '\n'}\n${saidOnce(codex.output, result.output)}` };
 }
 
 /** A run that wrote nothing, and why, said as `Codex: …`. */
@@ -632,4 +734,9 @@ function trialFailure(commandLine: string, outcome: TrialOutcome): string | unde
 /** `--codex`, with or without `--remove`, and nothing else: no hook named, nothing to protect or take out, no update. */
 function nothingElse(options: SetupOptions): boolean {
   return options.hooks === undefined && options.protect.length === 0 && (options.unprotect ?? []).length === 0 && options.update !== true;
+}
+
+/** WR4: the line `forWriting` gave where no copy could be used, ahead of what was done; nothing where it gave none. */
+function saidOf(writing: { readonly said?: string }): string {
+  return writing.said === undefined ? '' : `${writing.said}\n`;
 }

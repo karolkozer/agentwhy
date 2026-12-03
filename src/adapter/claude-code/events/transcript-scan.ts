@@ -4,7 +4,9 @@ import { addsPlaceholder, keysWrittenOver } from '../../../core/redaction/placeh
 import { isKeySwapNotice, PLACEHOLDER_WRITE_OPENS } from '../../../core/redaction/swap-keys.ts';
 import { HOOK_CONTEXT_LINE } from '../contract/hook-lines.ts';
 import { posixReadingOfPowerShell } from '../../../core/access/powershell-line.ts';
-import type { KeyWrite, McpTool, ResultShape } from '../../../core/event.ts';
+import { linesReadFor } from '../../../core/access/lines-it-runs.ts';
+import { fetchedAddressesIn } from '../../../core/access/web-steps.ts';
+import type { KeyWrite, McpTool, ResultError, ResultShape, WebStep } from '../../../core/event.ts';
 import type { MessageKind } from '../../../core/message.ts';
 import type { DenialMarker } from '../../../core/session-records.ts';
 import { isJsonObject, type JsonObject } from '../../../shared/json.ts';
@@ -17,7 +19,7 @@ import { toolResultReferences } from '../contract/layout.ts';
 import { MESSAGE_MODEL_FIELD, MODEL_ID_SHAPE } from '../contract/models.ts';
 import { LAUNCH_NOTICE, notificationsIn } from '../contract/task-notifications.ts';
 import { TOOL_DEFINITIONS } from '../contract/tool-definitions.ts';
-import { GREP_TOOL, mcpToolOf, profileOf, WRITE_RESULT, type ToolProfile } from '../contract/tools.ts';
+import { GREP_TOOL, mcpToolOf, profileOf, SHELL_EXIT_LINE, webMcpTool, WRITE_RESULT, type ToolProfile } from '../contract/tools.ts';
 import { contentBlocks, toolUseBlocks, wordsWithoutResult } from '../probe/transcript-line.ts';
 
 /**
@@ -37,6 +39,10 @@ export interface ScannedCall {
   readonly toolKnown: boolean;
   /** The MCP server and tool, where the tool's name is one's (`mcpToolOf`). */
   readonly mcp?: McpTool;
+  /** IA2: the call read the web, as its profile or `WEB_MCP_TOOLS` says (`webStepOf`). */
+  readonly web?: WebStep;
+  /** B17: the call's input asks the runtime to run it in the background, as its profile names the key (`backgroundKey`). */
+  readonly background?: true;
   /** For a tool that writes a file: the strings it puts in - never its path, never the text it takes out. */
   readonly written?: readonly string[];
   /** See `ToolEvent.removed`: `Edit`'s `old_string`. */
@@ -49,6 +55,8 @@ export interface ScannedResult {
   readonly callId: string;
   readonly content?: string;
   readonly denial?: DenialMarker;
+  /** IAB11: the result is marked an error and no refusal is recorded - with the runtime's exit-code line, or without. */
+  readonly failed?: ResultError;
   /** The payload says the call only started work elsewhere: what that work produced is not in this result (R5). */
   readonly launchNotice?: boolean;
   /** WK7: agentwhy's check refused this write, or the write put the placeholder over a key (`KeyWrite`). */
@@ -89,6 +97,8 @@ export function callsIn(record: JsonObject): ScannedCall[] {
     const input = isJsonObject(raw) ? raw : {};
     const { profile, known } = profileOf(toolName);
     const mcp = mcpToolOf(toolName);
+    const addressed = addressedIn(input, profile);
+    const web = webStepOf(input, profile, addressed.commands, mcp);
 
     return [
       {
@@ -96,7 +106,9 @@ export function callsIn(record: JsonObject): ScannedCall[] {
         toolName,
         input,
         ...(mcp === undefined ? {} : { mcp }),
-        ...addressedIn(input, profile),
+        ...(web === undefined ? {} : { web }),
+        ...(profile.backgroundKey !== undefined && input[profile.backgroundKey] === true ? { background: true as const } : {}),
+        ...addressed,
         ...(profile.writes === undefined ? {} : { written: writtenIn(input, profile) }),
         ...(removedIn(input, profile).length === 0 ? {} : { removed: removedIn(input, profile) }),
         resultShape: profile.result,
@@ -105,6 +117,23 @@ export function callsIn(record: JsonObject): ScannedCall[] {
       },
     ];
   });
+}
+
+/**
+ * `2026-11-28-an-install-after-a-page.md` IA2: whether the call read the web, by its profile - a page with the address its input
+ * names, a search, or a shell line that fetches an address off this machine (read as a report reads the line, `linesReadFor`) -
+ * or by `WEB_MCP_TOOLS` for an MCP tool. Any other call is none: a tool is never guessed to be one.
+ */
+function webStepOf(input: JsonObject, profile: ToolProfile, commands: readonly string[], mcp: McpTool | undefined): WebStep | undefined {
+  const listed = mcp === undefined ? undefined : webMcpTool(mcp);
+  const web = profile.web ?? (listed === undefined ? undefined : { kind: 'page' as const, ...listed });
+  if (web === undefined) return undefined;
+  if (web === 'shell-fetch') {
+    const [address] = fetchedAddressesIn(commands.flatMap(linesReadFor));
+    return address === undefined ? undefined : { kind: 'page', address };
+  }
+  const address = web.addressKey === undefined ? undefined : input[web.addressKey];
+  return { kind: web.kind, ...(typeof address === 'string' && address !== '' ? { address } : {}) };
 }
 
 /** Whether a call's own input asks for the lines it matched, as the contract names the one tool that can. */
@@ -258,6 +287,9 @@ export function resultsIn(record: JsonObject): ScannedResults {
     // WK7: agentwhy's own check, in its words on its own block - a check's stop whatever marker the line carries, never a rule's.
     const refusedWrite = isError && content !== undefined && isKeyWriteRefusal(content);
     const writtenOver = attributable && !refusedWrite ? keysWrittenOverIn(payload) : 0;
+    // IAB11: an error mark with no refusal recorded says the call failed - with the exit-code line, how; without it, nothing more.
+    const refused = refusedWrite || (denial !== undefined && attributable) || refusedByRule;
+    const failed: ResultError | undefined = !isError || refused ? undefined : content !== undefined && SHELL_EXIT_LINE.test(content) ? 'exited' : 'unsaid';
     return [
       {
         callId,
@@ -269,6 +301,7 @@ export function resultsIn(record: JsonObject): ScannedResults {
             : refusedByRule
               ? { denial: { kind: RULE_REFUSED_READ_KIND, recognised: true, source: DENIAL_SOURCE[RULE_REFUSED_READ_KIND] } }
               : {}),
+        ...(failed === undefined ? {} : { failed }),
         ...(refusedWrite ? { keyWrite: { kind: 'refused' as const } } : {}),
         ...(writtenOver > 0 ? { keyWrite: { kind: 'written-over' as const, keys: writtenOver } } : {}),
         ...(launched && attributable ? { launchNotice: true } : {}),

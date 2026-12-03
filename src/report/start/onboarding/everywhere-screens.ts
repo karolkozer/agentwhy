@@ -176,7 +176,7 @@ function everywhereRow(row: EverywhereRow, everywhere: OnboardingEverywhere): st
   const writable = everywhere.writable;
   // GD14: what is here starts in; what is not starts out, folded; nothing held is chosen again.
   const on = held || row.present;
-  const mode = row.now ?? 'block';
+  const mode = row.now ?? row.starts ?? 'block';
   const name = (t: Translate): string => (row.id === undefined ? t('set.rule.own.' + patternKind(row.pattern)) : t('ob.ev.row.' + row.id));
   const named = (t: Translate): string => (row.id === undefined ? '<code class="ob-code">' + e(row.path) + '</code>' : '<strong>' + name(t) + '</strong>');
   const tip = infoTip(
@@ -277,8 +277,9 @@ export function everywhereDone(next: EverywhereNext, links: AppLinks, toComputer
       : pill({ label: inLanguages((t) => t('ob.done.open')), tone: 'mint', size: 'lg', href: links.conversations })) + '</div>' +
     // Step 3: Settings lists the computer's rules, and switches and takes them out.
     '<p class="ob-ev-later">' + inLanguages((t) => t('ob.ev.done.later', { settings: '<a class="ob-link" href="' + links.settings + '">' + t('ob.ev.done.settings') + '</a>' })) + '</p>' +
-    // `open-agentwhy-from-the-chat` RO9, `where-the-code-is` WC1: the computer's Done ends as the project's does.
-    comeBackLine() +
+    // `open-agentwhy-from-the-chat` RO9, `where-the-code-is` WC1: the computer's Done ends as the project's does - but for
+    // *update agentwhy*, which reaches no new version from the computer's page (`update-agentwhy-from-the-chat` UF9, UFD10).
+    comeBackLine({ update: false }) +
     sourceLine() +
     '</section>';
 }

@@ -5,7 +5,7 @@ import type { SetupOutcome, SetupResult, SetupUseCase } from './project-setup.ts
 
 export interface GlobalProtectDependencies {
   /** The writer of the person's computer-wide rules (`GlobalSetup`), and whether its file holds one now. */
-  readonly global: GlobalProtection & ComputerCheck & Pick<GlobalSetup, 'holds' | 'alertsOn' | 'alerts'>;
+  readonly global: GlobalProtection & ComputerCheck & Pick<GlobalSetup, 'holds' | 'alertsOn' | 'alertsWritten' | 'alerts'>;
   /**
    * The Codex half: a `CodexMirror` built for the computer-wide path - its rules to follow are the global file's, and it
    * moves no project's entries (`refuseRuns`, `migrate: false`). Run on its own, as `init --codex` runs it.
@@ -59,9 +59,14 @@ export class GlobalProtect implements GlobalProtection, ComputerCheck {
     return { ...listed, output: `${listed.output}  ${KEPT_FOR_CODEX}\n\n` };
   }
 
-  /** GD23: the computer's alerts, read as the global file holds them. Codex needs nothing written for them (CX9). */
+  /** GD23: whether the computer's alerts run - written, and their copy there (WR10). Codex needs nothing written for them (CX9). */
   alertsOn(): Promise<boolean | 'unreadable'> {
     return this.#dependencies.global.alertsOn();
+  }
+
+  /** GD23: whether the global file holds the computer's alerts, whatever they run - what Uninstall takes out. */
+  alertsWritten(): Promise<boolean | 'unreadable'> {
+    return this.#dependencies.global.alertsWritten();
   }
 
   /** GD23: the computer's alerts turned on or off - the global file's one hook, and nothing of Codex's. */
@@ -69,9 +74,14 @@ export class GlobalProtect implements GlobalProtection, ComputerCheck {
     return this.#dependencies.global.alerts(on, options);
   }
 
-  /** RW12: the computer's check of shell commands in Claude Code, read as the global file holds it. */
+  /** RW12: whether the computer's check of shell commands in Claude Code runs - written, and its copy there (WR10). */
   refuseOn(): Promise<boolean | 'unreadable'> {
     return this.#dependencies.global.refuseOn();
+  }
+
+  /** RW14: whether the global file holds the computer's check, whatever it runs - what Uninstall takes out. */
+  refuseWritten(): Promise<boolean | 'unreadable'> {
+    return this.#dependencies.global.refuseWritten();
   }
 
   /** RW12: on or off - Claude Code's alone; Codex's check is the person's own already, in every session (AO1). */

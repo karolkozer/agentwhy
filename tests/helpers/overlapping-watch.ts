@@ -12,6 +12,7 @@ import { NodeFileSystem } from '../../src/infrastructure/node-file-system.ts';
 import { NoticeWordsRenderer } from '../../src/report/watch/render/notice-words.ts';
 import { SubagentWatch, type WatchResult } from '../../src/report/watch/subagent-watch.ts';
 import { writeSession } from './synthetic-session.ts';
+import { fixedInvocation } from './fixed-invocation.ts';
 
 export interface OverlappingWatch {
   /**
@@ -51,7 +52,7 @@ export async function overlappingWatch(t: TestContext, session: Record<string, s
       home: '/Users/someone',
       preferencesPath: '/Users/someone/.config/agentwhy/notices.json',
       store: store(),
-      invocation: { find: async () => 'agentwhy', version: async () => undefined },
+      invocation: fixedInvocation('agentwhy'),
     }).run({ on: 'value', channels: ['chat'], clean: 'off' }),
   };
 }

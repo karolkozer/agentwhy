@@ -34,12 +34,13 @@ import { ADVANCED_SCRIPT, ADVANCED_VIEW_STYLE, advancedView, type QuietFile } fr
 import { commandRow, fixWizard, FIX_WIZARD_STYLE } from './fix-wizard.ts';
 import { savedInto } from './file-story.ts';
 import { fileRows, onlyNamed, type FileRow } from './files.ts';
-import { FILES_SCRIPT, FILES_VIEW_STYLE, fileWindows, filesView, uncoveredAi, untoldAi } from './files-view.ts';
+import { FILES_SCRIPT, FILES_VIEW_STYLE, fileWindows, filesView, uncoveredAi, untoldAi, type Uncovered } from './files-view.ts';
 import { TOOL_WINDOW_STYLE, toolNotesOf, toolWindows, toolWindowsOf } from './tool-window.ts';
 import { helperDrawers, HELPERS_SCRIPT, HELPERS_VIEW_STYLE, helpersView } from './helpers-view.ts';
 import { fileNames, nameOf, titleOf, type FileNames } from './item-names.ts';
 import { BY_FOLDER_SCRIPT, BY_FOLDER_STYLE } from './by-folder-view.ts';
 import { STEP_BY_STEP_STYLE, type StepsContext } from './step-by-step-view.ts';
+import { INSTALL_LINES_STYLE } from './install-lines.ts';
 import { MODEL_CHIPS_STYLE } from './model-chips.ts';
 import { modeSubject, modeWindows, MODE_WINDOW_STYLE, TRAVELS, windowProject, type ModeSubject } from './mode-window.ts';
 import { protectPatterns, type ProtectPatterns } from './protect-patterns.ts';
@@ -121,7 +122,7 @@ export class ReportPageRenderer implements Renderer<ReportPage> {
     ];
 
     // CP20, CB10: the AI this conversation was with, where agentwhy's protection does not reach it - the windows name it.
-    const uncovered = uncoveredAi(report, page.checkRuns);
+    const uncovered = uncoveredAi(report, page.checkRuns, page.checkGone);
     // Where blocking reaches the AI, a Track sentence still promises no message in the chat it does not get (TRACK_TOLD).
     const untold = uncovered === undefined ? untoldAi(report) : undefined;
     return pageShell({
@@ -130,7 +131,7 @@ export class ReportPageRenderer implements Renderer<ReportPage> {
       styles: [APP_SIDEBAR_STYLE, BUTTON_STYLE, HERO_STYLE, GUIDE_CARD_STYLE, PROGRESS_STYLE, TAG_STYLE, TASK_LIST_STYLE, POPUP_STYLE,
         CHECKLIST_STYLE, ASK_PANEL_STYLE, FILE_CHIP_STYLE, CONFIRM_DIALOG_STYLE, AVATAR_STYLE, PILL_TABS_STYLE, STAT_STYLE, TO_DO_VIEW_STYLE, FIX_WIZARD_STYLE,
         STORY_WINDOW_STYLE, DRAWER_STYLE, FOLD_LINE_STYLE, HELPERS_VIEW_STYLE, DATA_TABLE_STYLE, LABELLED_SELECT_STYLE, STATUS_ICON_STYLE, FILE_PATH_STYLE, FILES_VIEW_STYLE,
-        ADVANCED_VIEW_STYLE, CALLOUT_STYLE, RECORD_VIEW_STYLE, REPORT_VIEWS_STYLE, MODE_WINDOW_STYLE, STEP_BY_STEP_STYLE, BY_FOLDER_STYLE, TOOL_WINDOW_STYLE, MODEL_CHIPS_STYLE],
+        ADVANCED_VIEW_STYLE, CALLOUT_STYLE, RECORD_VIEW_STYLE, REPORT_VIEWS_STYLE, MODE_WINDOW_STYLE, STEP_BY_STEP_STYLE, INSTALL_LINES_STYLE, BY_FOLDER_STYLE, TOOL_WINDOW_STYLE, MODEL_CHIPS_STYLE],
       scripts: [POPUP_SCRIPT, CHECKLIST_SCRIPT, ASK_PANEL_SCRIPT, FILE_CHIP_SCRIPT, PILL_TABS_SCRIPT, FIX_WIZARD_SCRIPT, HELPERS_SCRIPT, BY_FOLDER_SCRIPT, FILES_SCRIPT, ADVANCED_SCRIPT, REPORT_VIEWS_SCRIPT],
       sidebar: appSidebar({ home: page.withIndexLink ? 'index.html' : '#todo', items: nav, showProject: false }),
       main: '<section id="todo" data-view>' + toDoView(items, report, done, gapsUnderAnswer(report), clock, rows, { back: page.withIndexLink, ...(page.title === undefined ? {} : { title: page.title }), ...(page.heldIn === undefined ? {} : { heldIn: page.heldIn }) }, names) + '</section>' +
@@ -177,7 +178,7 @@ function windowRow(row: FileRow, changeKeys: ReadonlyMap<string, number>): FileR
  * own words and glyphs (F57). Where this run could not read the settings at all (*Can't tell*), it asks nothing: a
  * told entry written under a deny rule nobody can see changes nothing while reading as a change (BTD3).
  */
-function protectWindow(row: FileRow, at: number, patterns: ProtectPatterns, names: FileNames, project?: string, uncovered?: string, untold?: string): string {
+function protectWindow(row: FileRow, at: number, patterns: ProtectPatterns, names: FileNames, project?: string, uncovered?: Uncovered, untold?: string): string {
   const path = row.path;
   // The option protects every file of its name, so it says the name alone; the chip says which file this is.
   const name = e(nameOf(path));
@@ -191,8 +192,8 @@ function protectWindow(row: FileRow, at: number, patterns: ProtectPatterns, name
     inLanguages((t) => t(key, { name: '<code>' + name + '</code>' })) + '</label>';
   const say = (key: string): string => inLanguages((t) => t(key));
   // CP20: where agentwhy's protection does not reach this conversation's AI, no sentence promises it and one names it.
-  const words_ = (key: string): string => (uncovered === undefined ? key : 'nc.' + key);
-  const detail = uncovered === undefined ? {} : { detail: inLanguages((t) => t('nc.detail', { ai: e(uncovered) })) };
+  const words_ = (key: string): string => (uncovered === undefined ? key : uncovered.words + '.' + key);
+  const detail = uncovered === undefined ? {} : { detail: inLanguages((t) => t(uncovered.words + '.detail', { ai: e(uncovered.ai) })) };
   // BT8: Block hands over `init --protect`, as it always has; no flag writes a told list, so Track hands over the
   // command that opens the page where the change can be made, as Settings' own switch does.
   const handover = (which: 'block' | 'tell', body: string): string =>

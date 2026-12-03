@@ -74,6 +74,13 @@ export interface SessionReportDependencies {
    * Copilot conversation, which promises a block only where it does. Absent: never read, and nothing promised.
    */
   readonly copilotCheck?: () => Promise<'on' | 'stale' | 'absent'>;
+  /**
+   * `2026-11-25-what-a-hook-runs.md` WR10: why the check of agentwhy's that would keep a file from this AI, in a conversation held
+   * in `folder`, does not run as agentwhy set it up, with no other check of agentwhy's beside it - `gone`, its copy is gone;
+   * `unvouched`, for Codex, its copy runs on a Node this run would not write. Such a page promises no block. Absent: never read.
+   * One that fails is drawn as `unknown`: a state not read is never a check that runs.
+   */
+  readonly checkGone?: (provider: Provider, folder: string) => Promise<'gone' | 'unvouched' | undefined>;
 }
 
 /** Reads a session, decides under which policy to read it, and renders what can be said. */
@@ -156,6 +163,10 @@ export class SessionReport implements ReportUseCase {
     const checkRuns = htmlPath === undefined || options.share || model.provider !== 'copilot' || this.#dependencies.copilotCheck === undefined
       ? undefined
       : (await this.#dependencies.copilotCheck()) === 'on' && (await refuseProjectAbove(files, rulesFrom, this.#dependencies.home)) !== undefined;
+    // WR10: read for a page, never for a shared one, which says nothing of this machine.
+    const checkGone = htmlPath === undefined || options.share || this.#dependencies.checkGone === undefined
+      ? undefined
+      : await this.#dependencies.checkGone(model.provider, rulesFrom).catch(() => 'unknown' as const);
     const written =
       htmlPath === undefined
         ? undefined
@@ -175,6 +186,7 @@ export class SessionReport implements ReportUseCase {
               ...(projects.length === 0 || options.share ? {} : { elsewhere: projects }),
               ...(this.#dependencies.timeZone === undefined ? {} : { timeZone: this.#dependencies.timeZone }),
               ...(checkRuns === undefined ? {} : { checkRuns }),
+              ...(checkGone === undefined ? {} : { checkGone }),
             }),
             files,
             whereFor(htmlPath, options.share, model.projectRoot),

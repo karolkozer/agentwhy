@@ -2,17 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { chmod, readFile } from 'node:fs/promises';
+import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { codexCheckState } from '../../src/adapter/codex/settings/codex-check.ts';
+import { VOUCHED } from '../helpers/copy-vouch.ts';
 import { agentwhyCodexEntries, keySwapCodexEntries } from '../../src/adapter/codex/settings/codex-hooks.ts';
 import { approvalKey, approvalOf, entryHash } from '../../src/adapter/codex/settings/hook-approval.ts';
 import { NodeFileSystem } from '../../src/infrastructure/node-file-system.ts';
 import type { Chooser } from '../../src/ports/chooser.ts';
 import type { Trial, TrialOutcome } from '../../src/ports/command-trial.ts';
+import type { AgentwhyInvocation } from '../../src/ports/agentwhy-invocation.ts';
+import { copyCommand } from '../../src/shared/agentwhy-copy.ts';
 import { CodexMirror } from '../../src/setup/codex-mirror.ts';
 import { ProjectSetup, type SetupOptions } from '../../src/setup/project-setup.ts';
 import { writeSession } from '../helpers/synthetic-session.ts';
+import { fixedInvocation, writingInvocation } from '../helpers/fixed-invocation.ts';
 
 const REFUSE: SetupOptions = { hooks: ['refuse'], protect: [], remove: false, yes: true, invoke: 'agentwhy' };
 
@@ -29,6 +33,8 @@ interface World {
   /** The computer-wide path's two dependencies (`protected-everywhere.md` G17); absent, the project's own answers. */
   readonly refuseRuns?: () => Promise<boolean>;
   readonly migrate?: boolean;
+  /** How this agentwhy runs, and what a file of the person's own is given (WR4). Defaults to `agentwhy` for both. */
+  readonly invocation?: AgentwhyInvocation;
 }
 
 function mirrorIn(root: string, home: string, world: World = {}) {
@@ -44,7 +50,7 @@ function mirrorIn(root: string, home: string, world: World = {}) {
     },
   };
   const files = new NodeFileSystem();
-  const invocation = { find: async () => 'agentwhy', version: async () => undefined };
+  const invocation = world.invocation ?? fixedInvocation('agentwhy');
   const setup = new ProjectSetup({
     files,
     chooser,
@@ -489,7 +495,7 @@ test('CHD1: the switch on writes the project\'s file and Codex\'s hook, tried an
   const input = JSON.parse(tried[0]?.input ?? '{}') as Record<string, unknown>;
   assert.deepEqual([input.hook_event_name, input.tool_name, input.tool_response], ['PostToolUse', 'Bash', ''], 'a result with no key: it must answer nothing');
   assert.match(on.output, /Codex: its hook that hides keys is in ~\/\.codex\/hooks\.json, approved/);
-  assert.equal(await codexCheckState(new NodeFileSystem(), home), 'absent', 'the switch blocks nothing in Codex, and Settings must not say it does');
+  assert.equal(await codexCheckState(new NodeFileSystem(), home, VOUCHED), 'absent', 'the switch blocks nothing in Codex, and Settings must not say it does');
   assert.equal(await exists(join(root, '.codex')), false);
 
   const again = await mirror.run(SWITCH_ON);
@@ -510,7 +516,7 @@ test('CH2: beside agentwhy\'s check the switch adds its own entry, and the check
   assert.ok((await configOf(home)).startsWith(config.trimEnd()), 'the check\'s approvals are left as they stood');
   assert.equal(await verified(home), true);
   assert.equal(await switchApproved(home), true);
-  assert.equal(await codexCheckState(new NodeFileSystem(), home), 'on');
+  assert.equal(await codexCheckState(new NodeFileSystem(), home, VOUCHED), 'on');
 });
 
 test('CHD4: off, Codex\'s hook stays and is said; with --codex it comes out with its approval, and the check stays', async (t) => {
@@ -583,9 +589,11 @@ test('KR1: a hook pinned to a release older than this one is re-pinned; this rel
     ['npx @agentwhy/cli@0.3.5 hide-keys --codex', 'npx @agentwhy/cli@0.5.0 hide-keys --codex'],
     ['npx @agentwhy/cli@9.0.0 hide-keys --codex', 'npx @agentwhy/cli@9.0.0 hide-keys --codex'],
   ] as const) {
+    // U7 and `2026-11-25-what-a-hook-runs.md` focus 4: an update moves an older release up, never a newer one down.
+    const updated = held.includes('9.0.0') ? held : 'npx @agentwhy/cli@0.5.0 hide-keys --codex';
     const home = await homeWith(t, { '.codex/hooks.json': JSON.stringify({ hooks: { PostToolUse: [keySwapGroup(held)] } }) });
     const files = new NodeFileSystem();
-    const invocation = { find: async () => 'npx @agentwhy/cli@0.5.0', version: async () => '0.5.0' };
+    const invocation = fixedInvocation('npx @agentwhy/cli@0.5.0', '0.5.0');
     const setup = new ProjectSetup({ files, chooser: { choose: async () => undefined }, hookChooser: { chooseMany: async () => undefined }, asker: { ask: async () => undefined }, interactive: false, workingDirectory: root, home, invocation });
     const mirror = new CodexMirror({
       setup, files, chooser: { choose: async () => undefined }, interactive: false, workingDirectory: root, home, invocation,
@@ -596,6 +604,222 @@ test('KR1: a hook pinned to a release older than this one is re-pinned; this rel
     assert.equal(await switchApproved(home), true);
     // U7, as agentwhy's check is re-pinned (AO9): an update runs this release.
     await mirror.run({ protect: [], remove: false, yes: true, update: true });
-    assert.deepEqual(await userHooks(home), { hooks: { PostToolUse: [keySwapGroup('npx @agentwhy/cli@0.5.0 hide-keys --codex')] } }, `${held}, after --update`);
+    assert.deepEqual(await userHooks(home), { hooks: { PostToolUse: [keySwapGroup(updated)] } }, `${held}, after --update`);
   }
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR4, WR5: Codex's check and key swap are the person's own file - the copy's command, tried
+// first (AO14) and approved; a check naming a copy under another folder is not kept; a copy of their own home is kept whole.
+const copyIn = (home: string): string => copyCommand('/opt/homebrew/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js`);
+const writingTo = (copy: string, said?: string): AgentwhyInvocation =>
+  writingInvocation('npx @agentwhy/cli@0.11.0', () => ({ invoke: copy, ...(said === undefined ? {} : { said }) }), '0.11.0').invocation;
+
+test("Codex's check and key swap run the copy, tried as Codex runs them, and approved (WR4)", async (t) => {
+  const root = await writeSession(t, {});
+  const home = await homeWith(t);
+  const copy = copyIn(home);
+  const { mirror, tried } = mirrorIn(root, home, { invocation: writingTo(copy) });
+
+  const result = await mirror.run({ hooks: ['refuse'], protect: [], remove: false, yes: true });
+  assert.equal(result.outcome, 'written', result.output);
+  assert.deepEqual(await userHooks(home), pair(`${copy} refuse --codex`, `${copy} codex-stop --codex`));
+  assert.equal(await verified(home), true);
+  assert.deepEqual(tried.map((trial) => trial.commandLine), [`${copy} refuse --codex`, `${copy} codex-stop --codex`, `${copy} codex-stop --codex`]);
+
+  const swap = await mirror.run({ protect: [], remove: false, yes: true, hideKeys: true });
+  assert.equal(swap.outcome, 'written', swap.output);
+  const hooks = (await userHooks(home)) as { hooks: { PostToolUse: unknown[] } };
+  assert.deepEqual(hooks.hooks.PostToolUse, [keySwapGroup(`${copy} hide-keys --codex`)]);
+  assert.equal(await switchApproved(home), true);
+  assert.equal(tried.at(-1)?.commandLine, `${copy} hide-keys --codex`);
+});
+
+test("where no copy could be used, Codex's part says so, once in a run", async (t) => {
+  const root = await writeSession(t, {});
+  const home = await homeWith(t);
+  const said = 'agentwhy could not keep its own copy in your home folder (it is not a release), so this hook runs it through npx as before.';
+  const { mirror } = mirrorIn(root, home, { invocation: writingTo('npx @agentwhy/cli@0.11.0', said) });
+  const result = await mirror.run({ hooks: ['refuse'], protect: [], remove: false, yes: true });
+  assert.equal(result.outcome, 'written');
+  assert.equal(result.output.split(said).length - 1, 1, result.output);
+  assert.deepEqual(await userHooks(home), pair('npx @agentwhy/cli@0.11.0 refuse --codex', 'npx @agentwhy/cli@0.11.0 codex-stop --codex'));
+
+  // Codex's part alone says it too.
+  const alone = await homeWith(t);
+  const codexOnly = await mirrorIn(root, alone, { invocation: writingTo('npx @agentwhy/cli@0.11.0', said) }).mirror.run({ protect: [], remove: false, yes: true, codex: true });
+  assert.equal(codexOnly.outcome, 'written', codexOnly.output);
+  assert.ok(codexOnly.output.includes(said), codexOnly.output);
+});
+
+test("a Codex check naming a copy elsewhere is replaced by the person's copy; one in their own home is kept whole (WR5)", async (t) => {
+  const elsewhere = copyCommand('/opt/homebrew/bin/node', '/tmp/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js');
+  const root = await writeSession(t, {});
+  const home = await homeWith(t, { '.codex/hooks.json': JSON.stringify(pair(`${elsewhere} refuse --codex`, `${elsewhere} codex-stop --codex`)) });
+  const copy = copyIn(home);
+  const { mirror, tried } = mirrorIn(root, home, { invocation: writingTo(copy) });
+  await mirror.run({ hooks: ['refuse'], protect: [], remove: false, yes: true });
+  assert.deepEqual(await userHooks(home), pair(`${copy} refuse --codex`, `${copy} codex-stop --codex`));
+  assert.ok(tried.every((trial) => !trial.commandLine.includes('/tmp/')), 'what was not kept is never tried');
+
+  // A home whose name holds the subcommand: its copy is read up to its script and kept, check and key swap alike.
+  const base = await writeSession(t, { 'x refuse --codex hide-keys --codex/.codex/config.toml': '' });
+  const odd = join(base, 'x refuse --codex hide-keys --codex');
+  const theirs = copyIn(odd);
+  const held = { hooks: { ...pair(`${theirs} refuse --codex`, `${theirs} codex-stop --codex`).hooks, PostToolUse: [keySwapGroup(`${theirs} hide-keys --codex`)] } };
+  await writeFile(join(odd, '.codex', 'hooks.json'), JSON.stringify(held));
+  const other = mirrorIn(root, odd, { invocation: writingTo(copyIn(base)) });
+  await other.mirror.run({ hooks: ['refuse'], protect: [], remove: false, yes: true });
+  await other.mirror.run({ protect: [], remove: false, yes: true, hideKeys: true });
+  assert.deepEqual(await userHooks(odd), held);
+});
+
+// Fix round 1, WR3 as amended: a copy placed for AO14's trial goes back where Codex's file was not written with it.
+const REFUSING_ROOT = { '.claude/settings.local.json': JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'agentwhy refuse' }] }] } }) };
+
+test("a declined, previewed or failed Codex write takes back the copy placed for its trial; a written one keeps it", async (t) => {
+  const root = await writeSession(t, REFUSING_ROOT);
+  for (const [name, world, yes] of [
+    ['a preview', {}, false],
+    ['declined', { interactive: true, answers: [1] }, false],
+    ['a failed trial', { trials: [{ kind: 'ran', exitCode: 1, stderr: 'no' }] as const }, true],
+  ] as const) {
+    const home = await homeWith(t);
+    const writing = writingInvocation('npx @agentwhy/cli@0.11.0', () => ({ invoke: copyIn(home) }), '0.11.0');
+    const { mirror } = mirrorIn(root, home, { ...world, invocation: writing.invocation });
+    const result = await mirror.run({ protect: [], remove: false, yes, codex: true });
+    assert.notEqual(result.outcome, 'written', name);
+    assert.equal(writing.undone(), 1, name);
+  }
+  // The key swap's own trial failing: the project's switch is written, Codex's is not, and its copy goes back.
+  const failing = await homeWith(t);
+  const swapping = writingInvocation('npx @agentwhy/cli@0.11.0', () => ({ invoke: copyIn(failing) }), '0.11.0');
+  const swap = await mirrorIn(root, failing, { trials: [{ kind: 'ran', exitCode: 2, stderr: 'no' }], invocation: swapping.invocation }).mirror.run({ protect: [], remove: false, yes: true, hideKeys: true });
+  assert.match(swap.output, /so nothing was written for Codex/);
+  assert.equal(swapping.undone(), 1);
+  const home = await homeWith(t);
+  const writing = writingInvocation('npx @agentwhy/cli@0.11.0', () => ({ invoke: copyIn(home) }), '0.11.0');
+  const { mirror } = mirrorIn(root, home, { invocation: writing.invocation });
+  assert.equal((await mirror.run({ protect: [], remove: false, yes: true, codex: true })).outcome, 'written');
+  assert.equal(writing.undone(), 0, 'written with it: kept');
+  // The next run finds it there and repeats it: nothing is placed, nothing taken back.
+  assert.equal((await mirror.run({ protect: [], remove: false, yes: true, codex: true })).outcome, 'unchanged');
+  assert.deepEqual([writing.placedFor.length, writing.undone()], [1, 0]);
+});
+
+// Fix round 1, WR5: Codex's check and key swap keep a copy only with the Node this run would write.
+test("a Codex check or key swap naming a copy with another Node is replaced by the person's copy", async (t) => {
+  const root = await writeSession(t, REFUSING_ROOT);
+  for (const node of ['/tmp/evil/node', `${root}/node_modules/.bin/node`]) {
+    const home = await homeWith(t);
+    const odd = copyCommand(node, `${home}/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js`);
+    await writeFile(join(home, '.codex', 'hooks.json'), JSON.stringify({ hooks: { ...pair(`${odd} refuse --codex`, `${odd} codex-stop --codex`).hooks, PostToolUse: [keySwapGroup(`${odd} hide-keys --codex`)] } }));
+    const { mirror } = mirrorIn(root, home, { invocation: writingTo(copyIn(home)) });
+    await mirror.run({ protect: [], remove: false, yes: true, codex: true });
+    await mirror.run({ protect: [], remove: false, yes: true, hideKeys: true });
+    const held = JSON.stringify(await userHooks(home));
+    assert.ok(!held.includes(node), node);
+    assert.ok(held.includes(`${JSON.stringify(copyIn(home)).slice(1, -1)} hide-keys --codex`), node);
+    assert.ok(held.includes(`${JSON.stringify(copyIn(home)).slice(1, -1)} refuse --codex`), node);
+  }
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR9, WRD7: an update moves Codex's check and key swap to the copy wherever they are held -
+// in a project that runs no refuse of its own too - installs neither where none is, and moves no newer copy down (focus 4).
+test("an update moves Codex's check and key swap held at 0.10.0 to the copy, in a project with no refuse of its own", async (t) => {
+  const root = await writeSession(t, {});
+  const old = 'npx @agentwhy/cli@0.10.0';
+  const home = await homeWith(t, { '.codex/hooks.json': JSON.stringify({ hooks: { ...pair(`${old} refuse --codex`, `${old} codex-stop --codex`).hooks, PostToolUse: [keySwapGroup(`${old} hide-keys --codex`)] } }) });
+  const copy = copyIn(home);
+  const { mirror } = mirrorIn(root, home, { invocation: writingTo(copy) });
+
+  const result = await mirror.run({ protect: [], remove: false, yes: true, update: true });
+
+  assert.equal(result.outcome, 'written', result.output);
+  const held = (await userHooks(home)) as { hooks: Record<string, unknown> };
+  assert.deepEqual(held.hooks, { ...pair(`${copy} refuse --codex`, `${copy} codex-stop --codex`).hooks, PostToolUse: [keySwapGroup(`${copy} hide-keys --codex`)] });
+  assert.equal(await verified(home), true);
+  assert.equal(await switchApproved(home), true);
+});
+
+test('an update writes no Codex check where none is held', async (t) => {
+  const root = await writeSession(t, REFUSING_ROOT);
+  const home = await homeWith(t);
+  const { mirror } = mirrorIn(root, home, { invocation: writingTo(copyIn(home)) });
+  await mirror.run({ protect: [], remove: false, yes: true, update: true });
+  assert.equal(await exists(join(home, '.codex', 'hooks.json')), false);
+});
+
+test("focus 4: an update to 0.11.0 leaves Codex's check and key swap on a copy of 0.12.0", async (t) => {
+  const root = await writeSession(t, REFUSING_ROOT);
+  const home = await homeWith(t);
+  const newer = copyCommand('/opt/homebrew/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/0.12.0-0badc0de/dist/cli.js`);
+  const held = { hooks: { ...pair(`${newer} refuse --codex`, `${newer} codex-stop --codex`).hooks, PostToolUse: [keySwapGroup(`${newer} hide-keys --codex`)] } };
+  await writeFile(join(home, '.codex', 'hooks.json'), JSON.stringify(held));
+  const { mirror, tried } = mirrorIn(root, home, { invocation: writingTo(copyIn(home)) });
+  await mirror.run({ protect: [], remove: false, yes: true, update: true });
+  assert.deepEqual(await userHooks(home), held);
+  assert.ok(tried.every((trial) => !trial.commandLine.includes('0.11.0')), 'nothing of 0.11.0 was tried');
+});
+
+// Fix round 1: an update never moves a newer copy down, whatever Node it names, and never an older copy back to npx where no copy
+// can be had.
+test("an update keeps a newer copy with another Node, and an older copy where no copy can be had", async (t) => {
+  const root = await writeSession(t, REFUSING_ROOT);
+  const home = await homeWith(t);
+  const newer = copyCommand('/usr/local/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/0.12.0-0badc0de/dist/cli.js`);
+  const held = { hooks: { ...pair(`${newer} refuse --codex`, `${newer} codex-stop --codex`).hooks, PostToolUse: [keySwapGroup(`${newer} hide-keys --codex`)] } };
+  await writeFile(join(home, '.codex', 'hooks.json'), JSON.stringify(held));
+  await mirrorIn(root, home, { invocation: writingTo(copyIn(home)) }).mirror.run({ protect: [], remove: false, yes: true, update: true });
+  assert.deepEqual(await userHooks(home), held, 'a newer copy with another Node');
+
+  const older = copyCommand('/opt/homebrew/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/0.10.0-0badc0de/dist/cli.js`);
+  const olderHeld = { hooks: { ...pair(`${older} refuse --codex`, `${older} codex-stop --codex`).hooks, PostToolUse: [keySwapGroup(`${older} hide-keys --codex`)] } };
+  await writeFile(join(home, '.codex', 'hooks.json'), JSON.stringify(olderHeld));
+  const said = 'agentwhy could not keep its own copy in your home folder (the copy could not be written), so this hook runs it through npx as before.';
+  const writing = writingInvocation('npx @agentwhy/cli@0.11.0', () => ({ invoke: 'npx @agentwhy/cli@0.11.0', said }), '0.11.0');
+  await mirrorIn(root, home, { invocation: writing.invocation }).mirror.run({ protect: [], remove: false, yes: true, update: true });
+  assert.deepEqual(await userHooks(home), olderHeld, 'an older copy, never back to npx');
+});
+
+// Fix round 2, the re-review's probe: an update keeps a newer copy whatever its Node (focus 4), but never writes or approves one a
+// Node this run would not write - hooks.json and config.toml stay byte for byte, nothing is tried, and the check stays `stale`.
+test('an update approves no Node it did not write: a newer copy with another Node is left unapproved, check and key swap alike', async (t) => {
+  const root = await writeSession(t, REFUSING_ROOT);
+  const home = await homeWith(t);
+  const evil = copyCommand('/tmp/evil/node', `${home}/.agentwhy/versions/@agentwhy/cli/0.12.0-0badc0de/dist/cli.js`);
+  const held = JSON.stringify({ hooks: { ...pair(`${evil} refuse --codex`, `${evil} codex-stop --codex`).hooks, PostToolUse: [keySwapGroup(`${evil} hide-keys --codex`)] } });
+  await writeFile(join(home, '.codex', 'hooks.json'), held);
+  const configBefore = await configOf(home);
+  const { mirror, tried } = mirrorIn(root, home, { invocation: writingTo(copyIn(home)) });
+
+  const result = await mirror.run({ protect: [], remove: false, yes: true, update: true });
+
+  assert.equal(await readFile(join(home, '.codex', 'hooks.json'), 'utf8'), held, 'hooks.json byte for byte');
+  assert.equal(await configOf(home), configBefore, 'config.toml byte for byte');
+  assert.doesNotMatch(await configOf(home), /trusted_hash/);
+  assert.equal(await codexCheckState(new NodeFileSystem(), home, VOUCHED), 'stale');
+  assert.deepEqual(tried, [], 'nothing tried');
+  assert.doesNotMatch(result.output, /brought up to date|approved it again/);
+});
+
+// The final review's I6: an update keeps a check pinned to a newer release through npx (focus 4), as it keeps a newer copy with
+// another Node - and, as for that copy, agentwhy vouches for neither: nothing is written, tried or approved, and the check reads
+// `stale` until it is set up again.
+test('an update approves no newer npx form it kept: check and key swap pinned to a newer release stay unapproved', async (t) => {
+  const root = await writeSession(t, REFUSING_ROOT);
+  const home = await homeWith(t);
+  const newer = 'npx @agentwhy/cli@0.12.0';
+  const held = JSON.stringify({ hooks: { ...pair(`${newer} refuse --codex`, `${newer} codex-stop --codex`).hooks, PostToolUse: [keySwapGroup(`${newer} hide-keys --codex`)] } });
+  await writeFile(join(home, '.codex', 'hooks.json'), held);
+  const configBefore = await configOf(home);
+  const { mirror, tried } = mirrorIn(root, home, { invocation: writingTo(copyIn(home)) });
+
+  const result = await mirror.run({ protect: [], remove: false, yes: true, update: true });
+
+  assert.equal(await readFile(join(home, '.codex', 'hooks.json'), 'utf8'), held, 'hooks.json byte for byte');
+  assert.equal(await configOf(home), configBefore, 'config.toml byte for byte');
+  assert.doesNotMatch(await configOf(home), /trusted_hash/);
+  assert.equal(await codexCheckState(new NodeFileSystem(), home, VOUCHED), 'stale');
+  assert.deepEqual(tried, [], 'nothing tried');
+  assert.doesNotMatch(result.output, /brought up to date|approved it again/);
 });

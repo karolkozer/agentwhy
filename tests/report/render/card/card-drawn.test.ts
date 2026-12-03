@@ -70,24 +70,51 @@ test('a read of files the person tracks is not drawn as one to act on', () => {
   assert.doesNotMatch(drawn.text(), /!/);
 });
 
-// The maintainer, 2026-11-25: the tabs at the top, and an icon that opens the card larger.
-test('the tabs stand over what they change, each with how many it holds, and the one pressed is the one shown', () => {
+const tabsOf = (drawn: ReturnType<typeof drawCard>) => drawn.buttons().filter((one) => one.parent?.className === 'tabs' || one.parent?.attributes.get('data-tabs') !== undefined);
+const larger = (drawn: ReturnType<typeof drawCard>) => drawn.buttons().some((one) => one.getAttribute('aria-label') === 'Open larger' && !one.hidden);
+const list = DEMOS['project'] as ListAnswer;
+
+// The maintainer, 2026-11-25: the tabs at the top, and an icon that opens the card larger; 2026-12-03 (CV4a): a list's alone.
+test('a list\'s tabs stand over what they change, and the one pressed is the one shown', () => {
   const page = cardPage('en');
   assert.ok(page.indexOf('id="tabs"') < page.indexOf('id="view"'));
-  const drawn = drawCard({ about: 'summary', lang: 'en', conversation: { ...conversation, files: conversation.files.slice(0, 3), filesMore: 2 } });
-  const tabs = () => drawn.buttons().filter((one) => one.parent?.className === 'tabs' || one.parent?.attributes.get('data-tabs') !== undefined);
-  assert.deepEqual(tabs().map((one) => one.textContent), ['Summary', 'Steps', 'Files5', 'Helpers4', 'To do3']);
-  tabs()[2]?.click();
-  assert.deepEqual(tabs().map((one) => one.getAttribute('aria-current')), [null, null, 'true', null, null]);
+  const drawn = drawCard({ about: 'okay', lang: 'en', list });
+  assert.deepEqual(tabsOf(drawn).map((one) => one.textContent), ['Is everything okay', 'My conversations', 'How often']);
+  tabsOf(drawn)[1]?.click();
+  assert.deepEqual(tabsOf(drawn).map((one) => one.getAttribute('aria-current')), [null, 'true', null]);
+});
+
+// The maintainer, 2026-12-03: "ja chce prosta odpowiedz a jak cos to raport sie otworzy".
+test('a conversation\'s card is one answer: what happened, its files, what to do, and the report', async () => {
+  const drawn = drawCard({ about: 'summary', lang: 'en', conversation }, { host: { hostContext: { availableDisplayModes: ['inline', 'fullscreen'], displayMode: 'inline' } } });
+  await new Promise((done) => setImmediate(done));
+  const text = drawn.text();
+  assert.deepEqual(tabsOf(drawn), [], 'no tabs');
+  assert.equal(larger(drawn), false, 'nothing to open larger');
+  assert.equal(drawn.room(), '', 'no room kept, nothing scrolled inside');
+  assert.match(text, /^Needs you/m);
+  assert.doesNotMatch(text, /Press one|\[|\]/);
+  const coloured = drawn.spans().filter((one) => /^t-/.test(one.className)).map((one) => one.textContent);
+  assert.ok(coloured.includes(`${conversation.numbers.read} private files`), coloured.join('|'));
+  assert.equal(drawn.buttons().filter((one) => one.textContent === 'Fix it').length, 1, 'one box of what to do');
+  assert.equal(drawn.buttons().filter((one) => one.className === 'go small' || one.className === 'go').map((one) => one.textContent).join('|'), 'Fix it', 'one coral button');
+  const none = drawCard({ about: 'summary', lang: 'en', conversation: { ...conversation, look: 'none' as const, numbers: { ...conversation.numbers, read: 0, name: 0, stopped: 0, opened: 0, unknown: 0, changed: 0 }, files: [], filesMore: 0, todo: [], todoMore: 0, todoKeys: 0, steps: { ...conversation.steps, n: 4, leftOut: 0, list: grey(4) } } });
+  assert.match(none.text(), /^What happened/m);
+  assert.match(none.text(), /Nothing private in the record\.[^]*None of its 4 steps named a private file\./);
+  assert.equal(none.buttons().find((one) => one.textContent === 'Open report')?.className, 'go', 'the report is the coral one where nothing is to do');
+  for (const lang of LANGS) assert.doesNotMatch(drawCard({ about: 'summary', lang, conversation }).text(), /\[|\]|\{|undefined/, lang);
+  const stop = { ...conversation, look: 'stopped' as const, numbers: { ...conversation.numbers, read: 0, stopped: 2 }, todo: [], todoMore: 0, todoKeys: 0 };
+  assert.match(drawCard({ about: 'summary', lang: 'en', conversation: stop }).text(), /Reads of 2 private files were stopped\./);
+  assert.doesNotMatch(drawCard({ about: 'summary', lang: 'en', conversation: stop }).text(), /agentwhy stopped|rule/, 'never who stopped it');
 });
 
 test('the icon that opens the card larger is there where the app can, and asks for that alone', async () => {
   const drawnIn = async (modes: readonly string[] | undefined) => {
-    const drawn = drawCard({ about: 'summary', lang: 'en', conversation }, { host: modes === undefined ? {} : { hostContext: { availableDisplayModes: modes, displayMode: 'inline' } } });
+    const drawn = drawCard({ about: 'okay', lang: 'en', list }, { host: modes === undefined ? {} : { hostContext: { availableDisplayModes: modes, displayMode: 'inline' } } });
     await new Promise((done) => setImmediate(done));
     return drawn;
   };
-  for (const modes of [undefined, ['inline']]) assert.equal((await drawnIn(modes)).buttons().some((one) => one.getAttribute('aria-label') === 'Open larger' && !one.hidden), false);
+  for (const modes of [undefined, ['inline']]) assert.equal(larger(await drawnIn(modes)), false);
   const can = await drawnIn(['inline', 'fullscreen']);
   (can.buttons().find((one) => one.getAttribute('aria-label') === 'Open larger') as { click(): void }).click();
   assert.deepEqual(can.posted.filter((one) => one.method === 'ui/request-display-mode').map((one) => one.params.mode), ['fullscreen']);
@@ -139,15 +166,15 @@ test('steps are told as the report tells them: what the AI wrote, first and then
 
 test('the map says how many steps of each look there are', () => {
   const list = [...grey(3), { tone: 'coral' as const, label: 'sb.tag.read' }, { tone: 'coral' as const, label: 'sb.tag.read' }];
-  assert.match(drawCard({ about: 'summary', lang: 'en', conversation: { ...conversation, steps: { ...conversation.steps, n: 5, leftOut: 0, list } } }).text(), /2 Read a private file|2 Read private file/);
-  const text = drawCard({ about: 'summary', lang: 'en', conversation: { ...conversation, steps: { ...conversation.steps, n: 5, leftOut: 0, list } } }).text();
+  const text = drawCard({ about: 'steps', lang: 'en', conversation: { ...conversation, steps: { ...conversation.steps, n: 5, leftOut: 0, list } } }).text();
+  assert.match(text, /2 Read a private file|2 Read private file/);
   assert.match(text, /3 named no private file/);
   assert.doesNotMatch(text, /3 Nothing private/);
 });
 
-// The maintainer, 2026-11-25: the other views as the report draws them, on its sky.
-test('the card stands on the report\'s own background', () => {
-  assert.match(cardPage('en'), /class="bd"/);
+// The maintainer, 2026-11-25: the card on the report's sky; 2026-12-03 (CV4a): its points read as specks, so a flat one.
+test('the card stands on a flat background, with no glow or points on it', () => {
+  assert.doesNotMatch(cardPage('en'), /class="bd|bd-star/);
   assert.ok(cardPage('en').length < 120_000);
 });
 
@@ -195,17 +222,17 @@ test('a list still being read offers to ask again', () => {
 
 // The maintainer in Codex, 2026-11-25: each tab was of another height, so the chat jumped to its end whenever one was pressed.
 test('the card keeps one height whatever tab is open, and what is taller is scrolled inside it', async () => {
-  const card = drawCard({ about: 'summary', lang: 'en', conversation }, { host: { hostContext: { displayMode: 'inline' } } });
+  const card = drawCard({ about: 'okay', lang: 'en', list }, { host: { hostContext: { displayMode: 'inline' } } });
   const room = card.room();
   assert.match(room, /^\d+px$/);
   assert.ok(Number.parseInt(room, 10) <= 560);
-  for (const tab of ['Steps', 'Helpers', 'To do', 'Summary']) {
+  for (const tab of ['My conversations', 'How often', 'Is everything okay']) {
     card.press(card.buttons().find((one) => one.textContent.startsWith(tab))?.textContent ?? tab);
     assert.equal(card.room(), room, tab);
     assert.equal(card.scrolled(), 0, 'a tab opens at its beginning');
   }
   assert.equal(drawCard({ about: 'okay', lang: 'en', said: 'Nothing here yet.' }).room(), '', 'one sentence needs no room kept');
-  const whole = drawCard({ about: 'summary', lang: 'en', conversation }, { host: { hostContext: { displayMode: 'fullscreen', availableDisplayModes: ['inline', 'fullscreen'] } } });
+  const whole = drawCard({ about: 'okay', lang: 'en', list }, { host: { hostContext: { displayMode: 'fullscreen', availableDisplayModes: ['inline', 'fullscreen'] } } });
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(whole.room(), '', 'the whole screen is the app\'s to fill');
 });
@@ -240,11 +267,11 @@ test('an app that is slow to answer about a link gets nothing said in the chat f
 });
 
 test('the button that opens the card larger is named in the card\'s language', async () => {
-  const card = drawCard({ about: 'summary', lang: 'en', conversation }, { lang: 'en', host: { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'] } } });
+  const card = drawCard({ about: 'okay', lang: 'en', list }, { lang: 'en', host: { hostContext: { displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'] } } });
   const named = () => card.buttons().find((one) => one.textContent === '⤢')?.getAttribute('aria-label');
   await new Promise((done) => setImmediate(done));
   assert.equal(named(), 'Open larger');
-  card.hand({ about: 'summary', lang: 'pl', conversation });
+  card.hand({ about: 'okay', lang: 'pl', list });
   assert.equal(named(), 'Otwórz większą');
 });
 
@@ -262,7 +289,7 @@ test('a helper of no recorded action is drawn as that', () => {
 });
 
 test('a card drawn in a frame of no size yet takes its room once it has one', () => {
-  const card = drawCard({ about: 'summary', lang: 'en', conversation }, { width: 0 });
+  const card = drawCard({ about: 'okay', lang: 'en', list }, { width: 0 });
   assert.equal(card.room(), '');
   card.resize(600);
   assert.match(card.room(), /^[1-9]\d*px$/);

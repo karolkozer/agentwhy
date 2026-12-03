@@ -14,6 +14,16 @@ export interface UpdateNotice {
   readonly from: string;
   readonly to: string;
   readonly shared: boolean;
+  /**
+   * `2026-11-25-what-a-hook-runs.md` WR9: `form` where no hook runs an older release, and a hook of the person's own runs this one
+   * through `npx` where agentwhy can keep its own copy - said in words of its own, with no version drawn as moving.
+   */
+  readonly moves?: 'version' | 'form';
+  /**
+   * Every place the update writes, in order, where one is outside the project (`behind`'s `places`): its window then lists them
+   * all rather than saying nothing else changes.
+   */
+  readonly places?: readonly ('project' | 'shared' | 'computer' | 'codex')[];
 }
 
 const WINDOW = 'upd-confirm';
@@ -35,21 +45,25 @@ export function updateNotice(spec: UpdateNotice): string {
   const from = escapeHtml(spec.from);
   const to = escapeHtml(spec.to);
   const command = 'npx ' + PACKAGE + '@' + to + ' init --update';
-  const sentence = spec.shared ? 'upd.sentence.shared' : 'upd.sentence';
+  const form = spec.moves === 'form';
+  // The ruling on WR9: a window that writes outside the project says every place it writes, never that nothing else changes.
+  const places = spec.places !== undefined && spec.places.length > 0 ? spec.places : undefined;
+  const sentence = form ? 'upd.form.sentence' : spec.shared ? 'upd.sentence.shared' : 'upd.sentence';
   return '<aside class="upd" data-update-notice data-update-to="' + to + '" aria-labelledby="upd-title">' +
     '<div class="upd-card">' +
     closeButton(' data-upd-later' + labelAttributes((t) => t('app.close')), 'sm') +
     '<div class="upd-head"><span class="upd-mark">' + ARROW + '</span><div>' +
-    '<p class="upd-title" id="upd-title">' + inLanguages((t) => t('upd.title')) + '</p>' +
+    '<p class="upd-title" id="upd-title">' + inLanguages((t) => t(form ? 'upd.form.title' : 'upd.title')) + '</p>' +
     '<p class="upd-sentence">' + inLanguages((t) => t(sentence, { from })) + '</p>' +
     '</div></div>' +
     '<div class="upd-actions">' +
-    pill({ label: inLanguages((t) => t('upd.update', { to })), tone: 'light', button: true, attributes: ' data-upd-update data-popup-open="' + WINDOW + '"' }) +
+    pill({ label: inLanguages((t) => (form ? t('upd.confirm.do') : t('upd.update', { to }))), tone: 'light', button: true, attributes: ' data-upd-update data-popup-open="' + WINDOW + '"' }) +
     pill({ label: inLanguages((t) => t('upd.later')), tone: 'outline', button: true, attributes: ' data-upd-later' }) +
     '</div>' +
     '<p class="upd-say" data-upd-say="saving" hidden>' + inLanguages((t) => t('upd.saving')) + '</p>' +
     '<p class="upd-say upd-say-bad" data-upd-say="refused" hidden>' + inLanguages((t) => t('upd.refused')) + ' <span data-upd-reason></span></p>' +
     '<p class="upd-say upd-say-bad" data-upd-say="unreachable" hidden>' + inLanguages((t) => t('upd.unreachable')) + '</p>' +
+    '<p class="upd-say upd-say-bad" data-upd-say="unchanged" hidden>' + inLanguages((t) => t('upd.unchanged')) + ' <span data-upd-reason></span></p>' +
     '<div class="upd-command"><p>' + inLanguages((t) => t('upd.command')) + '</p>' +
     '<div class="upd-line"><code data-upd-line>' + command + '</code>' +
     pill({
@@ -64,14 +78,77 @@ export function updateNotice(spec: UpdateNotice): string {
     '</div></aside>' +
     confirmDialog({
       id: WINDOW,
-      title: inLanguages((t) => t('upd.confirm.title')),
-      subject: '<span class="upd-ver">' + from + '</span><span class="upd-arrow" aria-hidden="true">→</span><span class="upd-ver upd-ver-new">' + to + '</span>',
-      sentence: inLanguages((t) => t(spec.shared ? 'upd.confirm.sentence.shared' : 'upd.confirm.sentence', { to })),
+      title: inLanguages((t) => t(places === undefined ? 'upd.confirm.title' : 'upd.confirm.title.places')),
+      subject: form
+        ? '<span class="upd-ver upd-ver-new">' + to + '</span>'
+        : '<span class="upd-ver">' + from + '</span><span class="upd-arrow" aria-hidden="true">→</span><span class="upd-ver upd-ver-new">' + to + '</span>',
+      sentence: inLanguages((t) => t(places !== undefined ? 'upd.confirm.sentence.places' : spec.shared ? 'upd.confirm.sentence.shared' : 'upd.confirm.sentence', { to })),
+      ...(places === undefined ? {} : { detail: '<ul>' + places.map((place) => '<li>' + inLanguages((t) => t('upd.place.' + place)) + '</li>').join('') + '</ul>' }),
       option: '',
       cancel: inLanguages((t) => t('app.cancel')),
       confirm: inLanguages((t) => t('upd.confirm.do')),
       confirmAttributes: ' data-upd-confirm',
       glyph: ARROW,
+    });
+}
+
+/** WR10's notice: every place Put it back writes, and the release serving the page, for the command a page without its server shows. */
+export interface GoneNotice {
+  readonly places: readonly ('project' | 'shared' | 'computer' | 'codex')[];
+  readonly to?: string;
+}
+
+/** A broken link: a check that does not run is a problem, drawn in coral (guidelines §2). */
+const BROKEN =
+  '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 17H7a5 5 0 0 1 0-10h2"/><path d="M15 7h2a5 5 0 0 1 4 8"/><path d="M8 12h3"/><path d="M3 3l18 18"/></svg>';
+
+/**
+ * `2026-11-25-what-a-hook-runs.md` WR10: a hook of the person's own runs a copy of agentwhy that is gone - its Node or its script -
+ * so it fails, and every call of the AI goes through unchecked. Drawn where the update notice is, and worked by the same script:
+ * **Put it back** opens the kit's confirmation window, which names every place the write touches (guidelines §9.2), and posts
+ * the update, which gives each of those hooks the copy agentwhy keeps now. Without a script, the command a terminal runs.
+ */
+export function goneNotice(spec: GoneNotice): string {
+  const to = spec.to === undefined ? undefined : escapeHtml(spec.to);
+  const command = 'npx ' + PACKAGE + (to === undefined ? '' : '@' + to) + ' init --update';
+  return '<aside class="upd" data-update-notice data-update-to="gone" aria-labelledby="upd-title">' +
+    '<div class="upd-card">' +
+    closeButton(' data-upd-later' + labelAttributes((t) => t('app.close')), 'sm') +
+    '<div class="upd-head"><span class="upd-mark upd-mark-bad">' + BROKEN + '</span><div>' +
+    '<p class="upd-title" id="upd-title">' + inLanguages((t) => t('gone.title')) + '</p>' +
+    '<p class="upd-sentence">' + inLanguages((t) => t('gone.sentence')) + '</p>' +
+    '</div></div>' +
+    '<div class="upd-actions">' +
+    pill({ label: inLanguages((t) => t('gone.do')), tone: 'light', button: true, attributes: ' data-upd-update data-popup-open="' + WINDOW + '"' }) +
+    pill({ label: inLanguages((t) => t('upd.later')), tone: 'outline', button: true, attributes: ' data-upd-later' }) +
+    '</div>' +
+    '<p class="upd-say" data-upd-say="saving" hidden>' + inLanguages((t) => t('gone.saving')) + '</p>' +
+    '<p class="upd-say upd-say-bad" data-upd-say="refused" hidden>' + inLanguages((t) => t('gone.refused')) + ' <span data-upd-reason></span></p>' +
+    '<p class="upd-say upd-say-bad" data-upd-say="unreachable" hidden>' + inLanguages((t) => t('upd.unreachable')) + '</p>' +
+    '<p class="upd-say upd-say-bad" data-upd-say="unchanged" hidden>' + inLanguages((t) => t('upd.unchanged')) + ' <span data-upd-reason></span></p>' +
+    '<div class="upd-command"><p>' + inLanguages((t) => t('gone.command')) + '</p>' +
+    '<div class="upd-line"><code data-upd-line>' + command + '</code>' +
+    pill({
+      label: '<span data-upd-copy-label>' + inLanguages((t) => t('upd.copy')) + '</span><span data-upd-copied hidden>' + inLanguages((t) => t('upd.copied')) + '</span>',
+      tone: 'outline',
+      size: 'sm',
+      button: true,
+      attributes: ' data-upd-copy',
+    }) +
+    '</div></div>' +
+    '<div class="upd-done"><span class="upd-check">' + CHECK + '</span><p>' + inLanguages((t) => t('gone.done')) + '</p></div>' +
+    '</div></aside>' +
+    confirmDialog({
+      id: WINDOW,
+      title: inLanguages((t) => t('gone.confirm.title')),
+      subject: '',
+      sentence: inLanguages((t) => t('gone.confirm.sentence')),
+      detail: '<ul>' + spec.places.map((place) => '<li>' + inLanguages((t) => t('upd.place.' + place)) + '</li>').join('') + '</ul>',
+      option: '',
+      cancel: inLanguages((t) => t('app.cancel')),
+      confirm: inLanguages((t) => t('gone.do')),
+      confirmAttributes: ' data-upd-confirm',
+      glyph: BROKEN,
     });
 }
 
@@ -104,6 +181,7 @@ export const UPDATE_NOTICE_STYLE = String.raw`
 .upd-card>.close{position:absolute;top:12px;right:12px;width:30px;height:30px;font-size:16px}
 .upd-head{display:flex;gap:14px;padding-right:34px}
 .upd-mark{flex:none;width:36px;height:36px;border-radius:50%;background:var(--white-08);border:1px solid var(--white-12);color:var(--text);display:flex;align-items:center;justify-content:center}
+.upd-mark-bad{background:var(--coral-12);border-color:var(--coral-35);color:var(--coral)}
 .upd-title{margin:1px 0 6px;font-size:15.5px;font-weight:600;line-height:1.35;text-wrap:balance}
 .upd-sentence{margin:0;font-size:14px;line-height:1.5;color:var(--text-2);text-wrap:pretty}
 .upd-actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 0 50px}
@@ -160,17 +238,18 @@ export const UPDATE_NOTICE_SCRIPT = String.raw`
     update.disabled = true;
     say('saving');
     fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ change: 'update' }) })
-      .then((response) => response.json().then((answer) => ({ ok: response.ok && answer.ok, message: answer.message || '' })))
+      .then((response) => response.json().then((answer) => ({ ok: response.ok && answer.ok, unchanged: response.ok && answer.ok && answer.unchanged === true, message: answer.message || '' })))
       .catch(() => ({ ok: false, unreachable: true, message: '' }))
       .then((answer) => {
         update.disabled = false;
+        notice.querySelectorAll('[data-upd-reason]').forEach((line) => { line.textContent = answer.message; });
+        if (answer.unchanged) { say('unchanged'); return; }
         if (answer.ok) {
           say('');
           notice.dataset.state = 'done';
           setTimeout(() => { notice.hidden = true; }, 6000);
           return;
         }
-        notice.querySelector('[data-upd-reason]').textContent = answer.message;
         say(answer.unreachable ? 'unreachable' : 'refused');
       });
   });

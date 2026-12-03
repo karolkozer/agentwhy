@@ -7,9 +7,13 @@ import type { SessionModel } from '../../core/session-model.ts';
 import { join } from 'node:path';
 import { HOME_PREFIX, HOOK_INPUT, STOP, SUBAGENT_STOP, USER_PROMPT_SUBMIT } from '../../adapter/claude-code/contract/hooks.ts';
 import { SETTINGS_FILES } from '../../adapter/claude-code/contract/settings.ts';
-import { everywhereWatchEvents, pinnedOlderThan, runsKeySwap, runsOwnWatch, runsOwnWatchOn, watchInvocation, watchInvocationsOn } from '../../adapter/claude-code/settings/hook-entries.ts';
+import { everywhereWatchEvents, pinnedOlderThan, pinnedVersions, runsKeySwap, runsOwnWatch, runsOwnWatchOn, watchInvocation, watchInvocationsOn } from '../../adapter/claude-code/settings/hook-entries.ts';
 import { blockNotice, chatNotice, terminalNotice } from '../../adapter/claude-code/hooks/hook-output.ts';
-import { parseJsonObject } from '../../shared/json.ts';
+import { copyPresent, withoutGoneCopies } from '../../adapter/claude-code/settings/copy-present.ts';
+import type { DirectoryReader } from '../../ports/directory-reader.ts';
+import { copyOf } from '../../shared/agentwhy-copy.ts';
+import { isOlder } from '../../shared/plain-version.ts';
+import { parseJsonObject, type JsonObject } from '../../shared/json.ts';
 import { parseStopInput, type FinishedTurn } from '../../adapter/claude-code/hooks/stop-input.ts';
 import { parseSubagentStopInput, type FinishedAgent } from '../../adapter/claude-code/hooks/subagent-stop-input.ts';
 import { withLateMessage } from '../../core/late-message.ts';
@@ -29,6 +33,7 @@ import type { ReportModel } from '../report-model.ts';
 import type { TellListPaths } from '../private-files/tell-lists.ts';
 import { choosePolicy, projectOfSettings, type PolicyChoice } from '../choose-policy.ts';
 import { rulesOfConversation } from '../rules-elsewhere.ts';
+import { ownInvocations } from '../own-checks.ts';
 import { withProjects } from '../../core/policy/another-project.ts';
 import { alertOf, alerts, DEFAULT_THRESHOLD, type AgentAlert, type AlertThreshold } from './agent-alert.ts';
 import {
@@ -49,8 +54,9 @@ import { NOTICE_TITLE, withTitle, type WayIn } from './render/notice-words.ts';
 import type { KeysSeen, ReadKind, WatchNotice } from './watch-notice.ts';
 import { keysSeenIn } from './keys-seen.ts';
 import { toDoItems } from '../render/report-page/to-do.ts';
-import { openRequest } from '../../core/message/open-request.ts';
-import { OPEN_FROM_CHAT_SINCE, type ChatOpener } from '../../open-from-chat/open-from-chat.ts';
+import { openRequest, updateRequest, type OpenRequest } from '../../core/message/open-request.ts';
+import { OPEN_FROM_CHAT_SINCE, WAIT_MS, type ChatOpener } from '../../open-from-chat/open-from-chat.ts';
+import { UPDATE_FROM_CHAT_SINCE, type ChatUpdater } from '../../open-from-chat/update-from-chat.ts';
 import { openFromChatIn } from '../../open-from-chat/where-it-works.ts';
 import { runsAgentwhy } from '../start/settings-files.ts';
 import { parseUserPromptSubmitInput } from '../../adapter/claude-code/hooks/user-prompt-submit-input.ts';
@@ -295,6 +301,11 @@ export interface SubagentWatchDependencies {
   /** How this process runs agentwhy, for where the project's settings do not say (`a-hook-runs-what-you-ran.md` J6). */
   readonly invocation: AgentwhyInvocation;
   /**
+   * `2026-11-25-what-a-hook-runs.md` WR10: where a copy of agentwhy a hook runs is looked for - one that is gone checks nothing,
+   * so no copy steps aside for it. Absent: every hook is read as its text says, as before.
+   */
+  readonly directories?: DirectoryReader;
+  /**
    * What differs where the hook is another AI's (`2026-10-02-codex-says-it-too.md`): how its `Stop` is read, who reads
    * the session, what it stopped, what its agent is asked and in which language. Absent: Claude Code's, as measured.
    */
@@ -306,6 +317,25 @@ export interface SubagentWatchDependencies {
   readonly messages?: MessageCheck;
   /** `2026-11-24-open-agentwhy-from-the-chat.md` RO2: what opens agentwhy's page for a person who asked. Absent: nobody does. */
   readonly opens?: ChatOpener;
+  /**
+   * `2026-11-25-update-agentwhy-from-the-chat.md` UF2: what fetches the newest agentwhy for a person who wrote *update agentwhy*.
+   * Absent: nobody does.
+   */
+  readonly updates?: ChatUpdater;
+  /**
+   * UFD6: what the 15 s of *update agentwhy* are counted by, from the phrase matched. Absent: nothing is counted, and the fetch is
+   * given the whole of them.
+   */
+  readonly clock?: () => number;
+}
+
+/** What a person's whole message asked of agentwhy: its page, a conversation's report, or the newest release (RO1, UF1). */
+type ChatRequest = OpenRequest | 'update';
+
+/** A phrase matched, and the message it was read from - read once (`#chatRequest`). */
+interface ChatAsked {
+  readonly request: ChatRequest;
+  readonly message: MessageToCheck;
 }
 
 /** Who reads a session: whether the agent may be asked to speak (R14), and to say the first quiet turn (R5, SW8). */
@@ -356,6 +386,13 @@ export interface TurnFormat {
   keysHiddenAt?(folder: string): Promise<boolean>;
 }
 
+/** WR10: where no reader is given, no copy is found there - nothing is vouched for from a guess. */
+const NOTHING_THERE: DirectoryReader = {
+  kindOf: async (path) => { throw new FileAccessError('not-found', path); },
+  list: async (path) => { throw new FileAccessError('not-found', path); },
+  modifiedAt: async (path) => { throw new FileAccessError('not-found', path); },
+};
+
 /**
  * `agentwhy watch`: one finished agent, read the way `report` reads a session, and one notice about it
  * (`specs/2026-09-16-when-an-agent-finishes.md`). Every way it can fail to look is a notice saying so - never an
@@ -381,13 +418,20 @@ export class SubagentWatch implements WatchUseCase {
     // PK7: a person's message steps aside only for a copy that runs on that event too - a project, or a person's own
     // computer-wide `watch`, set up before the event was written checks no message, and nothing else would.
     const promptEvent = parseJsonObject(text)?.[USER_PROMPT_SUBMIT.fields.event] === USER_PROMPT_SUBMIT.event ? USER_PROMPT_SUBMIT.event : undefined;
+    // RO1, UF1: the phrase is matched before any file is read, and UFD6's 15 s are counted from here.
+    const asked = promptEvent === undefined ? undefined : this.#chatRequest(text);
+    const started = asked === undefined ? undefined : this.#dependencies.clock?.();
     // GD23: one turn is never alerted twice - a project that runs its own `watch` is watched by it, under its own rules.
     // AP5: one turn is never said twice - the plugin's copy steps aside for the person's own.
     if (options.everywhere === true && format === undefined &&
       ((await this.#watchesItself(directoryIn(text), promptEvent)) || (options.plugin === true && (await this.#personWatchesEverywhere(promptEvent))))) {
-      // RO2: a copy pinned to a release before the phrase checks the message and cannot open anything, so this one does that alone.
-      const output = promptEvent === undefined || (await this.#answersThePhrase(directoryIn(text), options)) ? '' : await this.#opened(text, options);
-      return { notice: { kind: 'quiet' }, output };
+      // RO2, UF2: a copy pinned to a release before the phrase checks the message and cannot answer it, so this one does that
+      // alone - asked only of a phrase, against the release that first answers that phrase. A message that is none reads nothing more.
+      if (asked === undefined) return { notice: { kind: 'quiet' }, output: '' };
+      const since = asked.request === 'update' ? UPDATE_FROM_CHAT_SINCE : OPEN_FROM_CHAT_SINCE;
+      if (await this.#answersThePhrase(directoryIn(text), options, since)) return { notice: { kind: 'quiet' }, output: '' };
+      // UFD9: every copy ahead runs a release before the phrase, so this one answers for it.
+      return { notice: { kind: 'quiet' }, output: await this.#answered(text, options, asked, started, true) };
     }
 
     // PKD9: a person's message, before it is sent - stopped where it holds a key, and silent in every other case, a
@@ -405,7 +449,8 @@ export class SubagentWatch implements WatchUseCase {
         : () => format.heldIn(text);
       const checked = (await this.#dependencies.messages?.answer(prompt.message, lang, heldIn).catch(() => '')) ?? '';
       // RO5: what is kept from an earlier refusal is said first. A message that is refused is no phrase (RO1), so never both.
-      const output = [checked, await this.#opened(text, options)].filter((part) => part !== '').join('\n\n');
+      const answered = asked === undefined ? '' : await this.#answered(text, options, asked, started, false);
+      const output = [checked, answered].filter((part) => part !== '').join('\n\n');
       return { notice: { kind: 'quiet' }, output };
     }
 
@@ -519,7 +564,9 @@ export class SubagentWatch implements WatchUseCase {
     if (options.plugin === true) return { kind: 'plugin' };
     const { files, home, invocation, projectDirectory, turnFormat: format } = this.#dependencies;
     if (await this.#attended(text)) {
-      const here = await openFromChatIn({ files, home, invoke: await invocation.find(), plugin: false }, projectDirectory ?? directoryIn(text)).catch(() => undefined);
+      // WR10: Codex's check that runs a copy answers the phrase only where that copy is there, with this run's Node.
+      const copies = { directories: this.#dependencies.directories ?? NOTHING_THERE, node: await invocation.copyNode() };
+      const here = await openFromChatIn({ files, home, invoke: await invocation.find(), plugin: false, copies }, projectDirectory ?? directoryIn(text)).catch(() => undefined);
       if (format === undefined ? here?.claudeCode : here?.codex) return { kind: 'phrase' };
     }
     return format === undefined ? { kind: 'command', command: await this.#invocation() } : { kind: 'none' };
@@ -704,8 +751,8 @@ export class SubagentWatch implements WatchUseCase {
    * it on. A file that cannot be read runs nothing anybody can know of, so the plugin's copy speaks: never two silences.
    */
   async #personWatchesEverywhere(event?: string): Promise<boolean> {
-    const { files, home, invocation } = this.#dependencies;
-    const settings = parseJsonObject((await textOf(files, join(home, SETTINGS_FILES.directory, SETTINGS_FILES.shared))) ?? '');
+    const { home, invocation } = this.#dependencies;
+    const settings = await this.#running(join(home, SETTINGS_FILES.directory, SETTINGS_FILES.shared));
     if (settings === undefined) return false;
     const events = everywhereWatchEvents(settings, await invocation.find());
     // PK7: a message is the person's copy's only where that copy runs on it.
@@ -719,23 +766,33 @@ export class SubagentWatch implements WatchUseCase {
    * computer's, and the computer's `watch` there is not a project's.
    */
   async #watchesItself(folder: string | undefined, event?: string): Promise<boolean> {
-    const { files, projectDirectory, invocation } = this.#dependencies;
+    const { projectDirectory, invocation } = this.#dependencies;
     const project = projectDirectory ?? folder;
     if (project === undefined) return false;
     const invoke = await invocation.find();
     for (const name of [SETTINGS_FILES.local, SETTINGS_FILES.shared]) {
-      const settings = parseJsonObject((await textOf(files, join(project, SETTINGS_FILES.directory, name))) ?? '');
+      const settings = await this.#running(join(project, SETTINGS_FILES.directory, name));
       if (settings !== undefined && (event === undefined ? runsOwnWatch(settings, invoke) : runsOwnWatchOn(settings, event, invoke))) return true;
     }
     return false;
   }
 
   /**
-   * RO2: whether a copy this one steps aside for answers the phrase - one not pinned to a release before it. Every copy
-   * ahead is asked: the project's own, and for the plugin's the person's too.
+   * A settings file as its hooks run: parsed, every hook whose copy of agentwhy is gone taken out (`2026-11-25-what-a-hook-runs.md`
+   * WR10) - such a hook fails, and checks nothing, so no copy steps aside for it. `undefined` where the file cannot be read.
    */
-  async #answersThePhrase(folder: string | undefined, options: WatchOptions): Promise<boolean> {
-    const { files, home, projectDirectory, invocation } = this.#dependencies;
+  async #running(path: string): Promise<JsonObject | undefined> {
+    const { files, home, directories } = this.#dependencies;
+    const settings = parseJsonObject((await textOf(files, path)) ?? '');
+    return settings === undefined || directories === undefined ? settings : withoutGoneCopies(settings, home, directories);
+  }
+
+  /**
+   * RO2, UF2: whether a copy this one steps aside for answers the phrase - one not pinned to a release before `since`, the
+   * release that first answers it. Every copy ahead is asked: the project's own, and for the plugin's the person's too.
+   */
+  async #answersThePhrase(folder: string | undefined, options: WatchOptions, since: string): Promise<boolean> {
+    const { home, projectDirectory, invocation } = this.#dependencies;
     const invoke = await invocation.find();
     const project = projectDirectory ?? folder;
     const ahead = [
@@ -743,36 +800,78 @@ export class SubagentWatch implements WatchUseCase {
       ...(options.plugin === true ? [[join(home, SETTINGS_FILES.directory, SETTINGS_FILES.shared), 'everywhere'] as const] : []),
     ];
     for (const [path, scope] of ahead) {
-      const settings = parseJsonObject((await textOf(files, path)) ?? '');
+      // WR10: a copy that is gone answers nothing.
+      const settings = await this.#running(path);
       const running = settings === undefined ? [] : watchInvocationsOn(settings, USER_PROMPT_SUBMIT.event, scope, invoke);
-      if (running.some((one) => !pinnedOlderThan(one, OPEN_FROM_CHAT_SINCE))) return true;
+      if (running.some((one) => !pinnedOlderThan(one, since, home))) return true;
     }
     return false;
   }
 
   /**
-   * RO2-RO4: agentwhy's page, for a person whose whole message asked for it - in the project they wrote it in, else the
-   * computer's own (ROD8). Nothing where nobody is known to be reading: a script never starts a server (PFD3).
+   * RO1, UF1: what the person's whole message asks of agentwhy, read from the prompt alone - no file. Where both lists could
+   * read it, the update: its fetched release opens the page too.
    */
-  async #opened(text: string, options: WatchOptions): Promise<string> {
-    const { opens, turnFormat: format, files, home, projectDirectory } = this.#dependencies;
-    if (opens === undefined) return '';
+  #chatRequest(text: string): ChatAsked | undefined {
+    const format = this.#dependencies.turnFormat;
     const prompt = format === undefined ? parseUserPromptSubmitInput(text) : format.readPrompt(text);
-    if (!('message' in prompt)) return '';
+    if (!('message' in prompt)) return undefined;
     const { message } = prompt;
-    const request = openRequest(message.text, message.pastes);
-    if (request === undefined) return '';
+    const request = updateRequest(message.text, message.pastes) ? 'update' : openRequest(message.text, message.pastes);
+    return request === undefined ? undefined : { request, message };
+  }
+
+  /**
+   * RO2-RO4: agentwhy's page, for a person whose whole message asked for it - in the project they wrote it in, else the
+   * computer's own (ROD8). UF2, UF3: for *update agentwhy*, the newest release fetched for that same folder, given what is left
+   * of 15 s since `started` (UFD6); `olderCopy` where this copy answers beside a copy of the project's own pinned before the
+   * phrase (UFD9) - `aheadOlder`, every copy this one stepped aside for, or one on any event of the project's own files. Nothing
+   * of the message is handed on. Nothing where nobody is known to be reading: a script never starts a server (PFD3), nor a fetch.
+   */
+  async #answered(text: string, options: WatchOptions, asked: ChatAsked, started: number | undefined, aheadOlder: boolean): Promise<string> {
+    const { opens, updates, turnFormat: format, files, home, projectDirectory } = this.#dependencies;
+    const { request, message } = asked;
+    if (request === 'update' ? updates === undefined : opens === undefined) return '';
     try {
       if (!(await this.#attended(text))) return '';
       const own = projectDirectory ?? message.workingDirectory;
       const project = format !== undefined ? await format.projectOf(text) : own !== undefined && (await setUpIn(files, own)) ? own : undefined;
       const plugin = options.plugin === true;
+      if (request === 'update') {
+        const olderCopy = aheadOlder || (await this.#ownCopyOlder(projectDirectory ?? directoryIn(text)));
+        // UFD10 as amended: `start` is for the project, else the home's page, while the fetch keeps off the project, else the folder
+        // the conversation works in - the home's own folders are the person's, and `FetchedRun` keeps nothing off for them.
+        const ask = { folder: project ?? home, keptOff: project ?? own, plugin, codex: format !== undefined, olderCopy };
+        return (await updates?.answer(ask, this.#timeLeft(started))) ?? '';
+      }
+      if (opens === undefined) return '';
       if (project === undefined) return await opens.answer({ request: 'page', folder: home, plugin });
       const key = message.sessionId === undefined ? undefined : format === undefined ? message.sessionId : format.sessionKey(message.sessionId);
       return await opens.answer({ request, folder: project, ...(key === undefined ? {} : { sessionKey: key }), plugin });
     } catch {
       return '';
     }
+  }
+
+  /** UFD6: what is left of the 15 s since the phrase was matched - all of them where nothing counts, never less than none. */
+  #timeLeft(started: number | undefined): number {
+    const clock = this.#dependencies.clock;
+    return started === undefined || clock === undefined ? WAIT_MS : Math.min(WAIT_MS, Math.max(0, WAIT_MS - (clock() - started)));
+  }
+
+  /**
+   * UFD9, as ruled for this task's review: whether the project's own settings - the folder `#watchesItself` reads - run an agentwhy
+   * hook pinned before `UPDATE_FROM_CHAT_SINCE` on any event, a project set up before PK7 among them. Asked of an update alone.
+   */
+  async #ownCopyOlder(folder: string | undefined): Promise<boolean> {
+    if (folder === undefined) return false;
+    const { home } = this.#dependencies;
+    for (const name of [SETTINGS_FILES.local, SETTINGS_FILES.shared]) {
+      // WR10: a copy that is gone runs nothing.
+      const settings = await this.#running(join(folder, SETTINGS_FILES.directory, name));
+      if (settings !== undefined && pinnedVersions(settings, home).some((version) => isOlder(version, UPDATE_FROM_CHAT_SINCE))) return true;
+    }
+    return false;
   }
 
   /**
@@ -782,12 +881,20 @@ export class SubagentWatch implements WatchUseCase {
    * plain words, the way this hook's own process was started (`a-hook-runs-what-you-ran.md` J6).
    */
   async #invocation(): Promise<string> {
-    const { files, projectDirectory, invocation } = this.#dependencies;
+    const { files, home, projectDirectory, invocation } = this.#dependencies;
     if (projectDirectory === undefined) return invocation.find();
     for (const name of [SETTINGS_FILES.local, SETTINGS_FILES.shared]) {
       const settings = parseJsonObject((await textOf(files, join(projectDirectory, SETTINGS_FILES.directory, name))) ?? '');
-      const running = settings === undefined ? undefined : watchInvocation(settings);
-      if (running !== undefined) return running;
+      // `2026-11-25-what-a-hook-runs.md` WR5: a copy under another folder, or another home, is never handed on.
+      const running = settings === undefined ? undefined : watchInvocation(settings, home);
+      if (running === undefined) continue;
+      // WR5: a copy is handed on from the person's own file alone, and only with the Node this run would write; any other copy
+      // gets the published form. The shared file is the project's: a copy there could name any file called `node`.
+      const copy = copyOf(running);
+      if (copy === undefined) return running;
+      // WR10: and only a copy that is there - a gone one would fail the agent's command as it fails the hook.
+      const there = this.#dependencies.directories === undefined || (await copyPresent(running, home, this.#dependencies.directories));
+      return name === SETTINGS_FILES.local && copy.node === (await invocation.copyNode()) && there ? running : invocation.find();
     }
     return invocation.find();
   }
@@ -864,7 +971,8 @@ export class SubagentWatch implements WatchUseCase {
     // `2026-10-12-a-read-outside-the-project.md` RX4: each file under the rules of the project it is in too, as the report
     // reads it (RW7) - the line called a file the report said was blocked one the person lets their AI read (RXB2).
     const own = options.settingsPath === undefined ? undefined : projectOfSettings(options.settingsPath);
-    const elsewhere = await rulesOfConversation(files, home, model, own, options.folder ?? home);
+    // NA1: projects found as `refuse` finds them, by the computer's own checks too.
+    const elsewhere = await rulesOfConversation(files, home, model, own, options.folder ?? home, { invocations: await ownInvocations(files, home) });
     const rules = withProjects(policy.policy, elsewhere.projects);
 
     const report = buildReport(model, rules, createRedactor(model.projectRoot), {

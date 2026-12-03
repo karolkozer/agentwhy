@@ -19,6 +19,7 @@ import { hero, HERO_STYLE } from '../../render/ui/hero.ts';
 import { pageShell } from '../../render/ui/page-shell.ts';
 import { pillTabs, PILL_TABS_SCRIPT, PILL_TABS_STYLE } from '../../render/ui/pill-tabs.ts';
 import { POPUP_SCRIPT, POPUP_STYLE } from '../../render/ui/popup.ts';
+import { PROJECT_COMMANDS_STYLE } from '../../render/ui/project-commands.ts';
 import { SCOPE_CHOICE_STYLE } from '../../render/ui/scope-choice.ts';
 import { SWITCH_STYLE } from '../../render/ui/switch.ts';
 import { TAG_STYLE } from '../../render/ui/tag.ts';
@@ -60,7 +61,8 @@ export class SettingsRenderer implements Renderer<SessionIndex> {
       // F56: who all of it is for, asked once. Its dot says whether that is one answer; a split project is grey here
       // and says what to do in the tab itself.
       // General's questions are about who a project's rules are for and its uninstall, which the computer's page has not.
-      { label: inLanguages((t) => t('set.tab.general')), ...withDot(dot(view.scope !== 'mixed')), panel: generalTab(view, index.onboarding === undefined ? undefined : this.#links.onboarding) + (computer ? '' : ask('general', comeBack(settings?.hooks?.openFromChat))) },
+      { label: inLanguages((t) => t('set.tab.general')), ...withDot(dot(view.scope !== 'mixed')), panel: generalTab(view, index.onboarding === undefined ? undefined : this.#links.onboarding) +
+          (computer ? '' : ask('general', [comeBack(settings?.hooks?.openFromChat), comeBack(settings?.hooks?.updateFromChat)])) },
     ], 'state');
 
     return pageShell({
@@ -74,7 +76,7 @@ export class SettingsRenderer implements Renderer<SessionIndex> {
       // columns of their own, and at 780px the name had to squeeze them out of line.
       width: 'list',
       styles: [APP_SIDEBAR_STYLE, HERO_STYLE, BUTTON_STYLE, PILL_TABS_STYLE, SWITCH_STYLE, CHAT_EXAMPLE_STYLE, TAG_STYLE, CALLOUT_STYLE,
-        FILE_CHIP_STYLE, FILE_PATH_STYLE, POPUP_STYLE, CONFIRM_DIALOG_STYLE, ADD_FILE_POPUP_STYLE, SCOPE_CHOICE_STYLE, AVATAR_STYLE, ASK_PANEL_STYLE, SETTINGS_STYLE],
+        FILE_CHIP_STYLE, FILE_PATH_STYLE, POPUP_STYLE, CONFIRM_DIALOG_STYLE, ADD_FILE_POPUP_STYLE, SCOPE_CHOICE_STYLE, AVATAR_STYLE, ASK_PANEL_STYLE, PROJECT_COMMANDS_STYLE, SETTINGS_STYLE],
       scripts: [PILL_TABS_SCRIPT, POPUP_SCRIPT, ADD_FILE_POPUP_SCRIPT, ADD_PLACE_SCRIPT, ADD_LOCATE_SCRIPT, ASK_PANEL_SCRIPT, SETTINGS_SCRIPT],
       sidebar: appSidebar({
         ...sidebarProject(index),
@@ -102,15 +104,21 @@ function withDot(dot: 'mint' | 'grey' | undefined): { readonly dot?: 'mint' | 'g
   return dot === undefined ? {} : { dot };
 }
 
-/** `2026-11-24-open-agentwhy-from-the-chat.md` RO9: which written answer says how to open the page again - the ways that work here (RO7). */
+/**
+ * `2026-11-24-open-agentwhy-from-the-chat.md` RO9: which written answer says how to open the page again - the ways that work here
+ * (RO7); `2026-11-25-update-agentwhy-from-the-chat.md` UF9: likewise how to get a new version, from where *update agentwhy* works.
+ */
 function comeBack(here: OpenFromChatHere | undefined): 'both' | 'claude' | 'codex' | 'none' {
   if (here?.claudeCode === true) return here.codex ? 'both' : 'claude';
   return here?.codex === true ? 'codex' : 'none';
 }
 
-/** "Not sure what to pick? Ask me." under each tab: three ready-made questions and their written answers (F43). */
-function ask(tab: 'alerts' | 'files' | 'general', fourth?: string): string {
-  const asked = [['1', '1.a'], ['2', '2.a'], ['3', '3.a'], ...(fourth === undefined ? [] : [['4', '4.' + fourth]])] as const;
+/**
+ * "Not sure what to pick? Ask me." under each tab: three ready-made questions and their written answers (F43); `more`, the further
+ * questions' answers by kind - General's fourth (RO9) and fifth (UF9).
+ */
+function ask(tab: 'alerts' | 'files' | 'general', more: readonly string[] = []): string {
+  const asked = [['1', '1.a'], ['2', '2.a'], ['3', '3.a'], ...more.map((kind, at) => [String(4 + at), String(4 + at) + '.' + kind])] as const;
   const questions = asked.map(([question, answer]) => ({
     question: inLanguages((t) => t('set.ask.' + tab + '.' + question)),
     answer: inLanguages((t) => writtenAnswer(t('set.ask.' + tab + '.' + answer))),

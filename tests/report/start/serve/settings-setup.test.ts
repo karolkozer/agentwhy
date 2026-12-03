@@ -321,3 +321,19 @@ test('a Codex window that named the card runs both parts, and says the card it c
   assert.equal(answer.outcome, 'refused');
   assert.equal(ran.length, 1, 'no card where the check was not written');
 });
+
+// WR11: the copies no hook runs are taken away after the hooks are, and said; a failed step leaves them alone.
+test('an uninstall takes the unused copies away once its hooks are out, and says so', async () => {
+  const order: string[] = [];
+  const setup: SetupUseCase = { run: async () => { order.push('setup'); return { outcome: 'written', output: 'Wrote it.\n' }; } };
+  const answer = await settingsChangeToSetup(setup, { change: 'uninstall', rules: { local: ['.env'] } }, async () => { order.push('copies'); return 'Took away 0.11.0.\n'; });
+  assert.deepEqual(order, ['setup', 'copies']);
+  assert.match(answer.output, /Took away 0\.11\.0\./);
+});
+
+test('an uninstall that failed takes no copy away', async () => {
+  const setup: SetupUseCase = { run: async () => ({ outcome: 'refused', output: 'No.\n' }) };
+  let asked = false;
+  await settingsChangeToSetup(setup, { change: 'uninstall', rules: { local: ['.env'] } }, async () => { asked = true; return ''; });
+  assert.equal(asked, false);
+});

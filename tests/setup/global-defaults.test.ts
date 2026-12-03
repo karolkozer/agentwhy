@@ -28,6 +28,18 @@ test('the rows name each tool where its own system keeps it: a place on macOS, a
     ['~/.kube/**', '**/.kube/**'],
     ['~/.docker/config.json', '**/.docker/config.json'],
     ['~/.netrc', '**/.netrc'],
+    ['~/.npmrc', undefined],
+    ['~/.pypirc', undefined],
+    ['~/.cargo/credentials.toml', undefined],
+    ['~/.cargo/credentials', undefined],
+    ['~/.gem/credentials', undefined],
+    ['~/.vault-token', undefined],
+    ['~/.codex/auth.json', undefined],
+    ['~/.claude/.credentials.json', undefined],
+    ['~/.local/share/opencode/**', undefined],
+    ['~/.zsh_history', undefined],
+    ['~/.bash_history', undefined],
+    ['~/.zsh_sessions/**', undefined],
   ]);
   assert.deepEqual(globalDefaults('win32').map((row) => row.pattern), [
     '**/.ssh/**',
@@ -45,6 +57,30 @@ test('the rows name each tool where its own system keeps it: a place on macOS, a
   for (const row of globalDefaults('win32')) {
     assert.deepEqual(patternsOf([row.pattern]).refused, [], `${row.pattern} is a pattern GlobalSetup writes as it is`);
   }
+});
+
+const NEW_IDS = ['npm', 'pypi', 'cargo', 'cargo-old', 'rubygems', 'vault', 'codex-login', 'claude-login', 'opencode', 'zsh-history', 'bash-history', 'zsh-sessions'];
+
+test('HF3: a row that exists only as its place is not offered on Windows, and has no older form', () => {
+  const gd14 = ['ssh', 'aws', 'azure', 'gcloud', 'github', 'git-credentials', 'gnupg', 'kube', 'docker', 'netrc'];
+  for (const row of globalDefaults('darwin').filter((r) => !gd14.includes(r.id))) {
+    assert.equal(row.legacy, undefined, row.id);
+    assert.ok(row.pattern.startsWith('~/'), row.id);
+  }
+  assert.deepEqual(globalDefaults('win32').filter((row) => NEW_IDS.includes(row.id)), []);
+  assert.equal(globalDefaults('win32').some((row) => row.pattern === '**/.npmrc'), false);
+});
+
+test('HF2: the new places are found where they are, and only those', async (t) => {
+  const home = await writeSession(t, {
+    '.npmrc': 'not read',
+    '.codex/auth.json': 'not read',
+    '.local/share/opencode/opencode.db': 'not read',
+    '.zsh_history': 'not read',
+  });
+  const found = async (platform: string) => present(await defaultsOnThisComputer(new NodeFileSystem(), home, platform)).filter((id) => NEW_IDS.includes(id));
+  assert.deepEqual(await found('darwin'), ['npm', 'codex-login', 'opencode', 'zsh-history']);
+  assert.deepEqual(await found('win32'), []);
 });
 
 // GD14's reason for its list: a global rule cannot be lifted (G15), so nothing a project keeps of its own is a default.
@@ -89,7 +125,7 @@ test('presence is asked of the directory tree, and an error the port does not na
   };
 
   await assert.rejects(defaultsOnThisComputer(tree, '/home/someone', 'linux'), /a disk that failed/);
-  assert.equal(asked.length, 10, 'each row asked once');
+  assert.equal(asked.length, 22, 'each row asked once');
   assert.ok(asked.includes('/home/someone/.docker/config.json'));
 });
 
@@ -106,4 +142,13 @@ test('a path that could not be looked at counts as there; only one that is not t
   };
 
   assert.deepEqual(present(await defaultsOnThisComputer(tree, '/home/someone', 'darwin')), ['ssh', 'gnupg']);
+});
+
+test("HFD3: the shell's history starts as Track, every other row as Block", () => {
+  for (const platform of ['darwin', 'linux']) {
+    assert.deepEqual(
+      globalDefaults(platform).filter((row) => row.starts === 'tell').map((row) => row.id),
+      ['zsh-history', 'bash-history', 'zsh-sessions'],
+    );
+  }
 });

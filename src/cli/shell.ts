@@ -1,10 +1,10 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import type { CommandResult } from './cli-command.ts';
 import { EXIT_CODE, HOOK_BLOCK_EXIT_CODE, type ExitCode } from './exit-codes.ts';
 import { runSwitching, type SwitchSeams } from './project-switches.ts';
-import { createCommandRouter, processReports, processServer } from '../composition-root.ts';
+import { createCommandRouter, processDirectories, processReports, processServer } from '../composition-root.ts';
 import { colourWanted } from '../shared/colour.ts';
 
 // The shell: with `cli.ts`, which checks the Node before this file is loaded, the only code that touches `process`.
@@ -15,6 +15,9 @@ async function main(argv: readonly string[]): Promise<ExitCode> {
     workingDirectory,
     ...seams,
     home: homedir(),
+    // UFD8: the home the fetch `update agentwhy` starts runs under, from the system's own record of this user - `homedir()`
+    // reads `HOME`, which a project's `env` can set.
+    systemHome: systemHome(),
     platform: process.platform,
     temporaryDirectory: tmpdir(),
     // Who this process is, for the one store that keeps a file in the shared temporary directory and has to know
@@ -69,6 +72,8 @@ async function main(argv: readonly string[]): Promise<ExitCode> {
     process.cwd(),
     argv,
     write,
+    // UF3: where `start --project` names a folder, whether it is one.
+    processDirectories(),
   );
   return write(result);
 }
@@ -99,5 +104,14 @@ export async function runShell(): Promise<void> {
   } catch (error) {
     process.stderr.write(`agentwhy: unexpected error: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = EXIT_CODE.unexpected;
+  }
+}
+
+/** The system's answer for this user's home, or `undefined` where it has none (no entry for the user, for one). */
+function systemHome(): string | undefined {
+  try {
+    return userInfo().homedir || undefined;
+  } catch {
+    return undefined;
   }
 }
