@@ -1,5 +1,6 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
+import { copyHead, copyOf } from '../../../shared/agentwhy-copy.js';
 import { isJsonObject } from '../../../shared/json.js';
 import { PRE_TOOL_USE, USER_HOOKS } from '../contract/hooks.js';
 /** agentwhy's Copilot check, and no one else's: `refuse` with `--copilot` straight after it, which only agentwhy writes. */
@@ -20,16 +21,26 @@ export function copilotRefuseCommand(invoke) {
     const fallback = invoke === ON_PATH ? '' : ` || ${copilotRefuseTrial(ON_PATH)}`;
     return `${copilotRefuseTrial(invoke)}${fallback}${FAILS_OPEN}`;
 }
-/** The invocation a command `copilotRefuseCommand` wrote runs first: the words before `refuse --copilot`. */
+/**
+ * The invocation a command `copilotRefuseCommand` wrote runs first: the words before `refuse --copilot` - a copy's up to its
+ * quoted script (`2026-11-25-what-a-hook-runs.md` WR7a), so a home whose name holds ` refuse --copilot` is never cut inside it.
+ */
 export function copilotInvocationIn(command) {
+    const copied = copyHead(command);
+    if (copied !== undefined)
+        return /^[ \t]+refuse[ \t]+--copilot(?:[ \t]|$)/.test(copied.rest) ? copied.invocation : undefined;
     const invoke = /^(.*?)\s+refuse\s+--copilot(?:\s|$)/.exec(command)?.[1]?.trim();
     return invoke === undefined || invoke === '' ? undefined : invoke;
 }
 /**
- * The two absolute paths of an invocation agentwhy wrote as `'<node>' '<script>'` - each one shell word - or `undefined`
+ * The two absolute paths of an invocation agentwhy wrote as `'<node>' '<script>'` - each one shell word - or as a copy kept
+ * in the home folder, `NODE_OPTIONS= '<node>' '<copy>/dist/cli.js'` (`2026-11-25-what-a-hook-runs.md` WR4), or `undefined`
  * for any other form. Read so a check whose files are gone is known without running it.
  */
 export function absoluteInvocation(invoke) {
+    const copy = copyOf(invoke);
+    if (copy !== undefined)
+        return { node: copy.node, script: copy.script };
     const word = "'((?:[^']|'\\\\'')*)'";
     const match = new RegExp(`^${word} ${word}$`).exec(invoke);
     if (match === null)

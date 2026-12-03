@@ -85,6 +85,7 @@ export function settingsView(settings, everywhere, computer = false) {
         ...(hooks.codexCard === undefined ? {} : { codexCard: hooks.codexCard }),
         ...(hooks.copilot === undefined ? {} : { copilot: hooks.copilot }),
         ...(settings.plugin === undefined ? {} : { plugin: settings.plugin }),
+        ...(settings.commands === undefined ? {} : { commands: settings.commands }),
     };
 }
 /**

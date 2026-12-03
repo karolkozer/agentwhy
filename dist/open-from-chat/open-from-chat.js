@@ -4,18 +4,21 @@ import { gettingReadyWords, noConversationWords, openedWords, writtenWords } fro
  * version it ships in, before `npm run release`.
  */
 export const OPEN_FROM_CHAT_SINCE = '0.10.0';
-/** RO6: how long the hook waits for an address. Codex's entry names 30 s, `npx`'s start included (AOD9). */
-const WAIT_MS = 15_000;
+/**
+ * RO6: how long the hook waits for an address. Codex's entry names 30 s, `npx`'s start included (AOD9). *update agentwhy* has the
+ * same 15 s, counted from the phrase matched (`2026-11-25-update-agentwhy-from-the-chat.md` UFD6).
+ */
+export const WAIT_MS = 15_000;
 /** An address of this computer's own, as `start --detach --quiet` prints it. */
-const ADDRESS = /\bhttp:\/\/127\.0\.0\.1:\d+\/\S*/;
+export const ADDRESS = /\bhttp:\/\/127\.0\.0\.1:\d+\/\S*/;
 /** PF4: no server came up, whatever was written instead. */
-const UNSERVED = /^agentwhy could not keep running in the background here/;
+export const UNSERVED = /^agentwhy could not keep running in the background here/;
 /** SW10: the conversation asked for is not served. */
 const NOT_FOUND = /^That conversation was not found here/m;
 /** PF4's pages, written as files: what `quietlySaid` opens its line with. */
-const WRITTEN = /^(?:Opened|Written): \S/m;
+export const WRITTEN = /^(?:Opened|Written): \S/m;
 /** What `start` says of a project with no conversation, or a computer with none (`noSessions`, `nothingSavedHere`). */
-const NO_CONVERSATION = /^(?:No sessions are stored |No .+ conversations are saved |(?:You're set up\. )?There are no AI chats )/m;
+export const NO_CONVERSATION = /^(?:No sessions are stored |No .+ conversations are saved |(?:You're set up\. )?There are no AI chats )/m;
 /**
  * agentwhy's page opened from a chat (`2026-11-24-open-agentwhy-from-the-chat.md` RO4-RO6): `start --detach` run apart from
  * the hook, which opens the browser by itself, and its address handed to the AI to give. Whatever fails says nothing, and

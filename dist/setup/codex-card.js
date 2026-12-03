@@ -3,9 +3,13 @@
 import { join } from 'node:path';
 import { pinnedOlderThan } from '../adapter/claude-code/settings/hook-entries.js';
 import { USER_HOOKS } from '../adapter/codex/contract/hooks.js';
-import { cardServerIn, DISABLED, isCardRun, withCardServer, withoutCardServer } from '../adapter/codex/settings/card-server.js';
+import { cardInvocation, cardServerIn, COPY_ENV, DISABLED, isCardRun, withCardServer, withoutCardServer } from '../adapter/codex/settings/card-server.js';
 import { codexCheckState } from '../adapter/codex/settings/codex-check.js';
 import { FileAccessError } from '../ports/file-access-error.js';
+import { copyOf } from '../shared/agentwhy-copy.js';
+import { keptByUpdate, repeated } from './repeated.js';
+import { saidOnce } from './said-once.js';
+import { settleCopy } from './settle-copy.js';
 const WHERE = `~/${USER_HOOKS.directory}/${USER_HOOKS.config}`;
 const TRIAL_MS = 30_000;
 const WHAT = 'When you ask Codex what happened, agentwhy shows the answer as a card in Codex\'s desktop app. A small program of agentwhy\'s runs while a Codex conversation is open.';
@@ -24,7 +28,9 @@ export class CodexCard {
         if (options.codexCard !== undefined)
             return options.codexCard ? this.#on(options, 'asked') : this.#off(options, true);
         const { setup, files, home } = this.#dependencies;
-        const before = options.cardToo === true ? await codexCheckState(files, home) : undefined;
+        // WR10: read as every page reads it - a copy that is gone, or of a Node this run would not write, is no check that is `on`.
+        const copies = async () => ({ directories: this.#dependencies.directories, node: await this.#dependencies.invocation.copyNode() });
+        const before = options.cardToo === true ? await codexCheckState(files, home, await copies()) : undefined;
         const result = await setup.run(options);
         // A plan shown with nothing written names the card too: the same command with --yes writes both.
         if (result.outcome === 'not-confirmed' && before === 'absent' && options.codex === true)
@@ -35,7 +41,7 @@ export class CodexCard {
             ? options.codex === true && options.hideKeys === undefined ? await this.#off(options, false) : undefined
             : options.update === true
                 ? await this.#on(options, 'update')
-                : before === 'absent' && (await codexCheckState(files, home)) !== 'absent' ? await this.#on(options, 'too') : undefined;
+                : before === 'absent' && (await codexCheckState(files, home, await copies())) !== 'absent' ? await this.#on(options, 'too') : undefined;
         if (part === undefined)
             return result;
         // Asked out of Codex and not all out: that is the answer, as the check's own removal answers.
@@ -56,12 +62,26 @@ export class CodexCard {
             return why === 'asked' ? { outcome: 'unchanged', output: `Codex: a server named agentwhy is in ${WHERE} already, added by you, so agentwhy left it as it is.\n` } : quiet;
         if (held.kind === 'unsafe')
             return why === 'asked' ? refused(`${WHERE}: ${held.reason}, so agentwhy wrote nothing there.`) : quiet;
-        const run = await this.#run(options, held);
-        if (!isCardRun(run))
+        const placed = await this.#run(options, held);
+        let wrote = false;
+        try {
+            const result = await this.#placedOn(options, why, toml, held, placed);
+            wrote = result.outcome === 'written';
+            return result;
+        }
+        finally {
+            // WR3 as amended: a copy placed for CCX2's trial before the yes goes back where the card was not written with it.
+            await settleCopy(placed, wrote);
+        }
+    }
+    async #placedOn(options, why, toml, held, { card, said }) {
+        const quiet = { outcome: 'unchanged', output: '' };
+        const { run, env } = card;
+        if (!isCardRun(run, env))
             return refused(`its card is set up only to run agentwhy in plain words, and \`${run.join(' ')}\` is not, so nothing was written for it.`);
         // Off by the person's own word in Codex, and asked for: the word is taken back, in the line that says it.
         const edit = (fresh) => {
-            const placed = withCardServer(fresh, run);
+            const placed = withCardServer(fresh, run, env);
             return placed.kind === 'edited' && why === 'asked' ? { kind: 'edited', text: enabledAgain(placed.text) } : placed;
         };
         const first = edit(toml);
@@ -74,13 +94,13 @@ export class CodexCard {
             'And in Codex, agentwhy will change your own Codex settings, outside every project:',
             '',
             `  In ${WHERE}`,
-            `    its card's server   ${run.join(' ')}`,
+            `    its card's server   ${lineOf(card)}`,
             ...(again ? ['    turned on again: it was turned off there'] : []),
             '',
             `  ${WHAT}`,
             '',
             '  Everything else in the file stays.',
-        ], `Codex: agentwhy's card is in ${WHERE}. ${WHAT} ${RESTART}`, run);
+        ], `${said === undefined ? '' : `${said}\n`}Codex: agentwhy's card is in ${WHERE}. ${WHAT} ${RESTART}`, card);
     }
     async #off(options, asked) {
         const quiet = { outcome: 'unchanged', output: asked ? `Codex: agentwhy's card is not in ${WHERE}, so there was nothing to take out.\n` : '' };
@@ -104,22 +124,55 @@ export class CodexCard {
             '  Everything else in the file stays.',
         ], `Codex: agentwhy's card is out of ${WHERE}. ${RESTART}`);
     }
-    /** What runs it: `--command`, else what is there already and not older than this, else as this agentwhy is run. */
+    /**
+     * What runs it: `--command`, else what is there already - in a form a file of the person's own repeats (`repeated`,
+     * `2026-11-25-what-a-hook-runs.md` WR5) and not older than this - else as a hook of the person's own runs agentwhy (WR4): the
+     * copy, or the published form and the line saying why. A copy's card is Node and its script as words, `NODE_OPTIONS` cleared
+     * in the table's `env`: Codex starts a server with no shell to clear it in (WR12).
+     */
     async #run(options, held) {
-        const { invocation } = this.#dependencies;
-        if (options.invoke === undefined && options.update !== true && held.kind === 'own' && !pinnedOlderThan(held.run.slice(0, -1).join(' '), await invocation.version()))
-            return held.run;
-        const words = (options.invoke ?? (await invocation.find())).split(/[ \t]+/).filter(Boolean);
+        const { invocation, home } = this.#dependencies;
+        if (options.invoke === undefined && options.update !== true && held.kind === 'own') {
+            const kept = cardInvocation(held);
+            if (kept !== undefined && (await repeated(kept, home, invocation, this.#dependencies.directories)) && !pinnedOlderThan(kept, await invocation.version(), home))
+                return { card: held };
+        }
+        // U7, `2026-11-25-what-a-hook-runs.md` WR9: an update keeps what it does not move - a card of a newer release (focus 4), or
+        // one in a form that names none - where it is in a form a file of the person's own repeats.
+        if (options.invoke === undefined && options.update === true && held.kind === 'own') {
+            const kept = cardInvocation(held);
+            const version = await invocation.version();
+            if (kept !== undefined && version !== undefined && (await keptByUpdate(kept, version, home, invocation, true, this.#dependencies.directories)))
+                return { card: held };
+        }
+        const writing = options.invoke === undefined ? await invocation.forWriting() : { invoke: options.invoke };
+        // An update never moves an older copy's card of the person's own back to npx where no copy can be had.
+        if (options.invoke === undefined && options.update === true && held.kind === 'own' && copyOf(writing.invoke) === undefined) {
+            const kept = cardInvocation(held);
+            if (kept !== undefined && copyOf(kept, home) !== undefined && (await repeated(kept, home, invocation, this.#dependencies.directories))) {
+                await writing.undo?.();
+                return { card: held };
+            }
+        }
+        const rest = {
+            ...(writing.said === undefined ? {} : { said: writing.said }),
+            ...(writing.undo === undefined ? {} : { undo: writing.undo }),
+            ...(writing.kept === undefined ? {} : { kept: writing.kept }),
+        };
+        const copy = copyOf(writing.invoke);
+        if (copy !== undefined)
+            return { card: { run: [copy.node, copy.script, 'cards'], env: COPY_ENV }, ...rest };
+        const words = writing.invoke.split(/[ \t]+/).filter(Boolean);
         // A server's input is the app's: nothing can answer npx's question whether to install.
-        return [...(words[0] === 'npx' && words[1] !== '-y' && words[1] !== '--yes' ? ['npx', '-y', ...words.slice(1)] : words), 'cards'];
+        return { card: { run: [...(words[0] === 'npx' && words[1] !== '-y' && words[1] !== '--yes' ? ['npx', '-y', ...words.slice(1)] : words), 'cards'] }, ...rest };
     }
     /** CCX2: started once as Codex starts it; why it cannot be written, or nothing. */
-    async #try(run) {
+    async #try(card) {
         const { serverTrial, trialFolder } = this.#dependencies;
         if (serverTrial === undefined)
             return 'agentwhy could not try its card\'s server before writing it,';
-        const outcome = await serverTrial.run({ run, folder: trialFolder, timeoutMs: TRIAL_MS });
-        const what = `\`${run.join(' ')}\``;
+        const outcome = await serverTrial.run({ run: card.run, ...(card.env === undefined ? {} : { env: card.env }), folder: trialFolder, timeoutMs: TRIAL_MS });
+        const what = `\`${lineOf(card)}\``;
         if (outcome.kind === 'answered')
             return outcome.name === 'agentwhy' ? undefined : `${what} answered as ${outcome.name},`;
         if (outcome.kind === 'other')
@@ -175,6 +228,10 @@ export class CodexCard {
         }
     }
 }
+/** The card as a line a person reads: a copy's as its hook command runs it, `NODE_OPTIONS=` first. */
+function lineOf(card) {
+    return `${cardInvocation(card) ?? card.run.slice(0, -1).join(' ')} ${card.run.at(-1) ?? ''}`;
+}
 /** agentwhy's own table with no `enabled = false` in it. */
 function enabledAgain(toml) {
     const held = cardServerIn(toml);
@@ -189,7 +246,7 @@ function joined(result, part) {
     if (part.output === '')
         return result;
     const outcome = result.outcome === 'unchanged' && part.outcome === 'written' ? 'written' : result.outcome;
-    return { outcome, output: `${result.output}${result.output.endsWith('\n') || result.output === '' ? '' : '\n'}\n${part.output}` };
+    return { outcome, output: `${result.output}${result.output.endsWith('\n') || result.output === '' ? '' : '\n'}\n${saidOnce(part.output, result.output)}` };
 }
 function refused(why) {
     return { outcome: 'refused', output: `Codex: ${why}\n` };

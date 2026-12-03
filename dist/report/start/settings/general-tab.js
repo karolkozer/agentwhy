@@ -7,6 +7,7 @@ import { BRAND_MARK } from '../../render/ui/brand-mark.js';
 import { pill, TRASH_SVG } from '../../render/ui/button.js';
 import { callout } from '../../render/ui/callout.js';
 import { opener } from '../../render/ui/popup.js';
+import { projectCommandsNote } from '../../render/ui/project-commands.js';
 import { toggleSwitch } from '../../render/ui/switch.js';
 import { tag } from '../../render/ui/tag.js';
 import { stateLine } from './alerts-tab.js';
@@ -33,9 +34,19 @@ export function generalTab(view, welcome) {
         // which-project V5: which AI agentwhy sees, in the words the project step and the list of projects say it.
         '<p class="set-quiet set-general-note"><span class="set-info" aria-hidden="true">i</span><span>' + inLanguages((t) => t('proj.which')) + '</span></p>' +
         '</section>' +
+        commandsCard(view) +
         systemCard(view) +
         setupCard(welcome) +
         uninstallCard(view);
+}
+/**
+ * `2026-11-28-a-cloned-repos-hooks.md` CRD4 a: what the project's own files make Claude Code run that is not agentwhy's,
+ * a section of its own after who it is for - General holds what the project is, and these commands keep nothing from
+ * anyone (CR5). Nothing where there is nothing to say.
+ */
+function commandsCard(view) {
+    const note = projectCommandsNote(view.commands);
+    return note === '' ? '' : '<section class="set-box set-commands"><div class="set-head"><h2 class="set-h2">' + inLanguages((t) => t('set.commands.title')) + '</h2></div>' + note + '</section>';
 }
 /**
  * Whether agentwhy also shows what it says in the corner of the screen (`2026-10-02-said-where-the-person-is.md` SW13).

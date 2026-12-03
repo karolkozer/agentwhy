@@ -1,5 +1,6 @@
 import { isOlder, plainVersion } from '../../shared/plain-version.js';
 import { printable } from '../../shared/printable.js';
+import { UNKNOWN_RELEASE, updateLine } from './page-notice.js';
 import { quietlySaid } from './render/start-words.js';
 import { DOOR } from './serve/index-handler.js';
 /**
@@ -30,7 +31,7 @@ export class DetachedStart {
         if (known !== undefined && (await this.#thisVersion(known)) && (await probe.answers(`${known.url}index.html`))) {
             return this.#show(known.url, options, true);
         }
-        const pid = await background.start(backgroundArgs(options));
+        const pid = await background.start(backgroundArgs(options, this.#dependencies.folder));
         if (pid !== undefined) {
             for (const deadline = clock() + WAIT_MS; clock() < deadline; await sleep(ASK_EVERY_MS)) {
                 const started = await servers.read(project);
@@ -71,12 +72,14 @@ export class DetachedStart {
         // Where the setup is opened in its place (AP7), the conversation is not what the address was for, found or not.
         const accounted = found || welcome !== undefined;
         const missing = accounted ? '' : `${NOT_FOUND_HERE}, so all conversations are served.\n`;
+        // UF3: the line `--update-asked` asks for comes first; where the address opens the welcome, that is what the page shows.
+        const update = await this.#updateLine(options, welcome !== undefined);
         // Not opened, a served page is still there to open: said as served, never as a file written.
         if (options.quiet === true)
-            return { outcome: 'written', output: opened ? quietlySaid(url, true, accounted) : `${missing}Serving: ${url}\n` };
+            return { outcome: 'written', output: update + (opened ? quietlySaid(url, true, accounted) : `${missing}Serving: ${url}\n`) };
         return {
             outcome: 'written',
-            output: missing +
+            output: update + missing +
                 `${reused ? 'agentwhy was already running for this project' : 'agentwhy runs in the background for this project'}: ${url}\n` +
                 // AWD3's sentence, in the words a served run already prints: true whether or not anyone opens the address.
                 (welcome === undefined
@@ -105,22 +108,44 @@ export class DetachedStart {
         const door = `${base}${DOOR}${session === undefined ? '' : `/${session}`}`;
         return (await this.#dependencies.probe.answers(door, 'counts')) ? door : `${base}${file}`;
     }
+    /**
+     * UF3: the line `--update-asked` asks for, where it is asked and can be answered; else nothing. A check that fails in any way is
+     * said as `unknown` with this release (L021, the coordinator's ruling 2026-11-28): the line is one answer among the run's, and the
+     * address is said whatever it found - so here alone every error is caught, and none reaches the shell's exit 3.
+     */
+    async #updateLine(options, setupOpens) {
+        const asked = this.#dependencies.updateAsked;
+        if (options.updateAsked !== true || asked === undefined)
+            return '';
+        try {
+            return updateLine(await asked(setupOpens));
+        }
+        catch {
+            const own = await this.#dependencies.version?.().catch(() => undefined);
+            return updateLine({ kind: 'unknown', to: own ?? UNKNOWN_RELEASE });
+        }
+    }
     /** PF4: no server came up - a sandbox, a refusal - so the pages are files, and what would serve them is said. */
     async #asFiles(options) {
         const written = await this.#dependencies.files.run({ ...options, serve: false });
+        // UF3: a run that writes files opens no welcome - the setup is served alone (W25).
+        const update = await this.#updateLine(options, false);
         // RO4 (`open-agentwhy-from-the-chat`): with no conversation there is nothing to serve, and no sandbox to leave. The home
         // folder is served as the computer's page, so there it is the serving that failed.
         if (written.outcome === 'no-sessions' && written.notAProject !== true)
-            return written;
+            return { ...written, output: update + written.output };
         return {
             ...written,
-            output: 'agentwhy could not keep running in the background here, so the pages were written as files. To open them live, ' +
+            output: update + 'agentwhy could not keep running in the background here, so the pages were written as files. To open them live, ' +
                 'run this command again outside the sandbox, or type npx @agentwhy/cli in a terminal.\n' + written.output,
         };
     }
 }
-/** What the server in the background is started with: the same choices, served, opening nothing of its own. */
-function backgroundArgs(options) {
+/**
+ * What the server in the background is started with: the same choices, served, opening nothing of its own, for the
+ * project's folder named by `--project` (UF3) - never the folder it happens to inherit.
+ */
+function backgroundArgs(options, folder) {
     return [
         'start', '--serve', '--no-open', '--since', options.since.asked,
         ...(options.out === undefined ? [] : ['--out', options.out]),
@@ -129,5 +154,6 @@ function backgroundArgs(options) {
         ...(options.session === undefined ? [] : ['--session', options.session]),
         // AP13: the plugin's server says where the plugin is updated, as the run that started it would.
         ...(options.plugin === true ? ['--plugin'] : []),
+        '--project', folder,
     ];
 }

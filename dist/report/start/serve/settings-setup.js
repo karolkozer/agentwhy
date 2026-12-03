@@ -7,7 +7,7 @@ import { patternsOf } from '../../../setup/protected-patterns.js';
  * `yes` is given because the page's own confirm step (R56) is the consent R7 asks for, off a terminal; the setup
  * is built with `interactive: false`, so no question is ever opened.
  */
-export async function settingsChangeToSetup(setup, change) {
+export async function settingsChangeToSetup(setup, change, copies) {
     // A pattern `init` would not write is refused here, before anything runs (R46, R59). `init` itself only says "Not
     // written" and goes on with the rest - an answer that reads as success, and a page that reloads on success would
     // show the list unchanged with no reason at all.
@@ -55,7 +55,7 @@ export async function settingsChangeToSetup(setup, change) {
     if (change.change === 'scope')
         return scope(setup, change);
     if (change.change === 'uninstall')
-        return uninstall(setup, change);
+        return uninstall(setup, change, copies);
     if (change.change === 'mode')
         return { outcome: 'refused', output: 'This page cannot change what is told: agentwhy has no told lists to write here.' };
     if (change.change === 'move')
@@ -119,7 +119,7 @@ async function scope(setup, change) {
  * F59: `init --remove --watch --refuse --unprotect …` for each file the page named, the local one first. The first
  * failure stops the rest and is said: a file already done stays done, and the page, read again, shows what is left.
  */
-async function uninstall(setup, change) {
+async function uninstall(setup, change, copies) {
     const said = [];
     let written = false;
     for (const file of ['local', 'shared']) {
@@ -150,6 +150,10 @@ async function uninstall(setup, change) {
             return { outcome: out.outcome, output: said.filter(Boolean).join('\n') };
         written ||= out.outcome === 'written';
     }
+    // WR11: once every hook this uninstall named is out, the copies kept in the home folder that no hook runs are taken away.
+    // A step that failed above returned before this, so a copy a hook still left in place is never judged unused.
+    if (copies !== undefined)
+        said.push((await copies()).trim());
     return { outcome: written ? 'written' : 'unchanged', output: said.filter(Boolean).join('\n') };
 }
 /**

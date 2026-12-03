@@ -116,11 +116,11 @@ export function everywhereOf(everywhere) {
     const blocked = everywhere.blocked === 'unreadable' ? [] : everywhere.blocked;
     const told = everywhere.told === 'unreadable' ? [] : everywhere.told;
     const now = (pattern) => (blocked.includes(pattern) ? 'block' : told.includes(pattern) ? 'tell' : undefined);
-    const named = everywhere.rows.map(({ id, path, pattern, legacy, present }) => {
+    const named = everywhere.rows.map(({ id, path, pattern, legacy, present, starts }) => {
         const held = now(pattern);
         // IPD1: a row an older release wrote anchored is still this row - held, and known to be in the old form.
         const before = held === undefined && legacy !== undefined ? now(legacy) : undefined;
-        return { id, path, pattern, present, ...(held === undefined ? {} : { now: held }), ...(before === undefined ? {} : { now: before, stale: true }) };
+        return { id, path, pattern, present, ...(starts === undefined ? {} : { starts }), ...(held === undefined ? {} : { now: held }), ...(before === undefined ? {} : { now: before, stale: true }) };
     });
     const offered = new Set(everywhere.rows.flatMap((row) => [row.pattern, ...(row.legacy === undefined ? [] : [row.legacy])]));
     const own = [...new Set([...blocked, ...told])].filter((pattern) => !offered.has(pattern))

@@ -157,7 +157,7 @@ function dataSteps(item, page, note) {
     const key = page.protectKeys.get(item.path);
     // P38a: only a file inside the project can be protected from here, and a shared copy changes nothing (P46). A file a
     // rule protects already (M3) says so; its window is the one the Files view offers, keyed the same.
-    const named = (key) => inLanguages((t) => t('nc.' + key, { ai: e(page.uncovered ?? '') }));
+    const named = (key) => inLanguages((t) => t((page.uncovered?.words ?? 'nc') + '.' + key, { ai: e(page.uncovered?.ai ?? '') }));
     const say = (key) => (page.uncovered === undefined ? label(key) : named(key));
     const protect = page.toldPaths?.has(item.path) === true
         ? '<p class="wz-p">' + (page.uncovered === undefined && page.untold !== undefined ? inLanguages((t) => t('nt.wz.stop.told', { ai: e(page.untold ?? '') })) : say('wz.stop.told')) + '</p>'

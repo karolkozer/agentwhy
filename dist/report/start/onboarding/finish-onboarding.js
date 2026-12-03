@@ -32,7 +32,11 @@ export async function finishOnboarding(dependencies, choices) {
     const state = after !== undefined && after.refuse !== false ? after.codex : undefined;
     const codex = state === 'stale' ? 'off' : state;
     const openFromChat = after?.openFromChat;
-    return { outcome: 'finished', results, recorded, ...(codex === undefined ? {} : { codex }), ...(openFromChat === undefined ? {} : { openFromChat }) };
+    const updateFromChat = after?.updateFromChat;
+    return {
+        outcome: 'finished', results, recorded, ...(codex === undefined ? {} : { codex }), ...(openFromChat === undefined ? {} : { openFromChat }),
+        ...(updateFromChat === undefined ? {} : { updateFromChat }),
+    };
 }
 async function written(dependencies, change, scope, telling) {
     try {

@@ -4,9 +4,14 @@ import { join } from 'node:path';
 import { PRE_TOOL_USE, USER_HOOKS } from '../adapter/copilot/contract/hooks.js';
 import { absoluteInvocation, copilotHookFile, copilotInvocationIn, copilotRefuseCommand, copilotRefuseIn, copilotRefuseTrial, } from '../adapter/copilot/settings/copilot-hooks.js';
 import { FileAccessError } from '../ports/file-access-error.js';
+import { pinnedNewerThan, pinnedOf } from '../adapter/claude-code/settings/hook-entries.js';
+import { copyOf } from '../shared/agentwhy-copy.js';
+import { isOlder, plainVersion } from '../shared/plain-version.js';
 import { parseJsonObject } from '../shared/json.js';
-import { isPlainInvocation } from '../shared/plain-invocation.js';
+import { settleCopy } from './settle-copy.js';
+import { notAProject } from './not-a-project.js';
 import { refuseRunsIn } from './refuse-runs-in.js';
+import { repeated } from './repeated.js';
 const WHERE = `~/${USER_HOOKS.folder.join('/')}/${USER_HOOKS.file}`;
 /** What the check covers and what it does not (CB11), said wherever it is written. */
 const COVERS = "Copilot - in the terminal, its desktop app and VS Code - then refuses a call that would open a blocked file - its shell, and its read, write, edit and search tools, helpers included - in projects whose rules block files, and wherever your computer-wide rules do. Not covered: MCP tools, a blocked file's name in a listing, and a file VS Code hands Copilot itself - one open in the editor or attached to a question.";
@@ -34,9 +39,19 @@ export class CopilotMirror {
         // `the-card-in-codex.md` CCX3: Codex's card alone.
         if (options.codexCard !== undefined)
             return this.#dependencies.setup.run(options);
-        // `nothing-updates-by-itself` U7: an update re-pins what runs through npx, and Copilot's check names no version.
-        if (options.update === true)
+        // `nothing-updates-by-itself` U7, `2026-11-25-what-a-hook-runs.md` WR9: `init --update` moves Copilot's check to the copy too,
+        // where agentwhy's file is - the person typed it. A page's Update never does: only Copilot's own window writes its file (CB9, R7).
+        if (options.update === true && this.#dependencies.onlyWhenNamed === true)
             return this.#dependencies.setup.run(options);
+        if (options.update === true) {
+            const result = await this.#dependencies.setup.run(options);
+            if (result.outcome !== 'written' && result.outcome !== 'unchanged')
+                return result;
+            const copilot = await this.#update(options);
+            if (copilot === undefined)
+                return result;
+            return { outcome: joined(result.outcome, copilot.outcome, false), output: `${result.output}${result.output.endsWith('\n') || result.output === '' ? '' : '\n'}\n${copilot.output}` };
+        }
         if (this.#dependencies.onlyWhenNamed === true && options.copilot !== true)
             return this.#dependencies.setup.run(options);
         const alone = options.copilot === true && !options.remove && nothingElse(options);
@@ -82,7 +97,53 @@ export class CopilotMirror {
         const existing = read.kind === 'object' ? copilotRefuseIn(read.file) : undefined;
         if (read.kind === 'object' && existing === undefined)
             return refused(`${WHERE} holds something agentwhy did not write, so it was left as it is.`);
-        const invoke = options.invoke ?? (await this.#kept(existing)) ?? this.#dependencies.ownInvocation;
+        const kept = options.invoke === undefined ? await this.#kept(existing) : undefined;
+        const copy = options.invoke === undefined && kept === undefined ? await this.#copy() : undefined;
+        let wrote = false;
+        try {
+            const result = await this.#installWith(options, existing, options.invoke ?? kept ?? copy?.invoke ?? this.#dependencies.ownInvocation);
+            wrote = result?.outcome === 'written';
+            return result;
+        }
+        finally {
+            // WR3 as amended: a copy placed for the trial before the yes goes back where the check was not written with it.
+            await settleCopy(copy, wrote);
+        }
+    }
+    /**
+     * `2026-11-25-what-a-hook-runs.md` WR4, WR9: the update moves agentwhy's check to the copy where it runs one by whole paths -
+     * written before the copy, or a copy elsewhere - or an older copy; it installs none, keeps `agentwhy` and any other form the
+     * person chose, never moves a newer release down (focus 4), and writes nothing where no copy could be kept.
+     */
+    async #update(options) {
+        if (!(await this.#dependencies.copilotOnThisComputer()))
+            return undefined;
+        const read = await this.#read();
+        const existing = read.kind === 'object' ? copilotRefuseIn(read.file) : undefined;
+        const invoke = existing === undefined ? undefined : copilotInvocationIn(existing);
+        if (invoke === undefined)
+            return undefined;
+        const { home } = this.#dependencies;
+        const version = await this.#dependencies.invocation.version();
+        // U7: there is nothing to update to from an agentwhy that is not a release.
+        if (version === undefined || plainVersion(version) === undefined || pinnedNewerThan(invoke, version, home))
+            return undefined;
+        const held = copyOf(invoke, home)?.version;
+        const moves = held !== undefined ? isOlder(held, version) : absoluteInvocation(invoke) !== undefined || pinnedOf(invoke) !== undefined;
+        if (!moves)
+            return undefined;
+        const copy = await this.#copy();
+        let wrote = false;
+        try {
+            const result = copy.invoke === undefined ? undefined : await this.#installWith(options, existing, copy.invoke);
+            wrote = result?.outcome === 'written';
+            return result;
+        }
+        finally {
+            await settleCopy(copy, wrote);
+        }
+    }
+    async #installWith(options, existing, invoke) {
         if (invoke === undefined)
             return refused('agentwhy could not tell where its own Node and script are, so nothing was written. Name how to run agentwhy with --command, and run this again.');
         const command = copilotRefuseCommand(invoke);
@@ -111,23 +172,33 @@ export class CopilotMirror {
     }
     /**
      * Decided 2026-10-12, as Codex keeps its own (AO9): the invocation of agentwhy's check already in the file, kept so the
-     * agentwhys of different projects do not rewrite each other's - while it can still start. One agentwhy wrote by its
-     * absolute paths is kept while both files are there, looked at and never run; one named in plain words is the person's
-     * own `--command`, kept as Codex keeps it. Anything else gives way to the one running.
+     * agentwhys of different projects do not rewrite each other's - while it can still start. `2026-11-25-what-a-hook-runs.md`
+     * WR5: only in a form a file of the person's own repeats (`repeated`) - `agentwhy` or the pinned `npx` form, the person's
+     * own `--command`; or a copy kept in their own home naming this run's Node, while its Node and script are there, looked at and never run. Anything
+     * else - Node and a script by whole paths, whatever they name, as this check was written before the copy - gives way to the
+     * one this run writes.
      */
     async #kept(existing) {
         const invoke = existing === undefined ? undefined : copilotInvocationIn(existing);
-        if (invoke === undefined)
+        if (invoke === undefined || !(await repeated(invoke, this.#dependencies.home, this.#dependencies.invocation, this.#dependencies.directories)))
             return undefined;
         const paths = absoluteInvocation(invoke);
         if (paths === undefined)
-            return isPlainInvocation(invoke) ? invoke : undefined;
+            return invoke;
         for (const path of [paths.node, paths.script]) {
             const kind = await this.#dependencies.files.kindOf(path).catch(() => undefined);
             if (kind !== 'file')
                 return undefined;
         }
         return invoke;
+    }
+    /** WR4: the copy's command where `forWriting` placed one in the person's home - by its whole paths, as CBD9 wants - else nothing. */
+    async #copy() {
+        const { workingDirectory, home } = this.#dependencies;
+        // The home folder, or a disk's root, is no project (`which-project` V8): no package under it is a project's own (WR1).
+        const written = await this.#dependencies.invocation.forWriting(notAProject(workingDirectory, home) === undefined ? workingDirectory : undefined);
+        const settle = { undo: written.undo, kept: written.kept };
+        return copyOf(written.invoke, home) === undefined ? settle : { invoke: written.invoke, ...settle };
     }
     /** `--remove --copilot`: agentwhy's file out, and nothing else of Copilot's. */
     async #removal(options, read) {

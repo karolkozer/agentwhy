@@ -119,7 +119,7 @@ export function modeWindows(row, key, subject, names, project, uncovered, untold
         // A tracked read of an AI agentwhy says nothing of in the chat is said as seen in the report alone (TRACK_TOLD).
         why: which === 'tell' && uncovered === undefined && untold !== undefined
             ? inLanguages((t) => t('nt.md.tell.why', { ai: e(untold) }))
-            : say((uncovered === undefined ? 'md.' : 'nc.md.') + which + '.why'),
+            : say((uncovered === undefined ? 'md.' : uncovered.words + '.md.') + which + '.why'),
         option: '',
         confirm: when(which, say('qe.keep.' + which)) + when(other(which), say('md.go.' + which)),
         tone: 'mint',
@@ -130,11 +130,11 @@ export function modeWindows(row, key, subject, names, project, uncovered, untold
         id: 'mode-' + key,
         glyph: '',
         attributes: ' data-mode="' + subject.mode + '"' + TRAVELS + windowProject(project),
-        title: say(uncovered === undefined ? 'md.q' : 'nc.md.q'),
+        title: say(uncovered === undefined ? 'md.q' : uncovered.words + '.md.q'),
         subject: chip,
         sentence: when('block', held('block')) + when('tell', held('tell')),
         // CP20: a page about a conversation of an AI agentwhy does not reach names it, rather than promise the file is kept from it.
-        ...(uncovered === undefined ? {} : { detail: inLanguages((t) => t('nc.detail', { ai: e(uncovered) })) }),
+        ...(uncovered === undefined ? {} : { detail: inLanguages((t) => t(uncovered.words + '.detail', { ai: e(uncovered.ai) })) }),
         cancel: say('app.cancel'),
         choice: { question: '', chosen: subject.mode === 'tell' ? 2 : 1, options: [card('block'), card('tell')] },
         note: dropLink('block') + dropLink('tell') +

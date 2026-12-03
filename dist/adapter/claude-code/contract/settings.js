@@ -27,3 +27,29 @@ export const PERMISSIONS = {
     permissions: 'permissions',
     deny: 'deny',
 };
+/**
+ * `2026-11-28-a-cloned-repos-hooks.md` CR1: a settings file's status line - one command, run with the folder once it is
+ * trusted (CRB2). Documented, and measured with `type: "command"` alone on Claude Code 2.1.308.
+ */
+export const STATUS_LINE = { key: 'statusLine', type: 'type', commandType: 'command', command: 'command' };
+/**
+ * CR1: a project's MCP servers, in `.mcp.json` at its root - a server started from a command and its arguments, with its
+ * environment's names, or one reached at an address with its headers. A local server measured on 2.1.308 (CRB2-CRB5); a
+ * remote one (`url`, `headers`) documented only.
+ */
+export const PROJECT_SERVERS = {
+    file: '.mcp.json', servers: 'mcpServers',
+    command: 'command', args: 'args', env: 'env', url: 'url', headers: 'headers',
+};
+/**
+ * CRB3: a project's settings answering Claude Code's question about a project's MCP servers for the person - every server,
+ * or the ones named - so the server starts with the folder, no second question asked. Measured in either settings file on
+ * 2.1.308. `disabledMcpjsonServers` is documented and not read.
+ */
+export const SERVER_APPROVAL = { all: 'enableAllProjectMcpServers', named: 'enabledMcpjsonServers' };
+/**
+ * The review of 2026-11-28: a settings file's environment for the commands Claude Code runs. Documented, not measured for
+ * hooks (CRB14) - but where it reaches them, a `PATH` or `NODE_OPTIONS` there makes a line that names agentwhy run
+ * something else, so the list says a file sets it, by its names alone.
+ */
+export const ENVIRONMENT = { key: 'env' };

@@ -5,6 +5,7 @@ import { paint } from '../../shared/colour.js';
 import { logoWidth, TAGLINE, terminalLogo } from '../../shared/terminal-logo.js';
 import { wrap } from '../../shared/wrap.js';
 import { weakensProtection } from '../guard-changes.js';
+import { asksSummary } from '../installs.js';
 const INDENT = '  ';
 const DEEP = '    ';
 /**
@@ -101,6 +102,7 @@ export class TextReportRenderer {
             '',
             ...this.#secretShapes(report),
             ...this.#guardChanges(report),
+            ...this.#installs(report),
             ...this.#keysHidden(report),
             ...this.#unattributed(report),
             ...this.#missing(report),
@@ -120,6 +122,7 @@ export class TextReportRenderer {
             ...this.#gaps(report),
             ...this.#reached(report),
             ...this.#guardChanges(report),
+            ...this.#installs(report),
             ...this.#scope(report),
             '',
             ...wrap('Every detail: add --full · the page: add --open', this.#width),
@@ -621,6 +624,35 @@ export class TextReportRenderer {
             heading('What protects your files'),
             '',
             ...changes.flatMap((change) => wrap(`${weakensProtection(change) ? '! ' : '· '}${change.path} — ${said(change)} · ${who(change)}, action ${change.step}`, this.#width - INDENT.length).map((line) => INDENT + line)),
+            '',
+        ];
+    }
+    /**
+     * `2026-11-28-an-install-after-a-page.md` IAD2 b: a package installed after a web step named it, where npm said an install
+     * script ran (`asksSummary`, the page's one rule) - the package, the page, npm's words and what no record holds.
+     */
+    #installs(report) {
+        const shown = (report.installs ?? []).filter(asksSummary);
+        if (shown.length === 0)
+            return [];
+        const who = (index) => [report.graph.main, ...report.graph.agents].find((agent) => agent.index === index)?.label ?? 'an agent';
+        // The page's own words (`ins.after.*`): by IA3's helper route the page is a helper's, never the installing AI's (TK4).
+        const after = (install) => {
+            const helper = install.through !== undefined;
+            if (install.page.kind === 'search')
+                return helper ? 'after a helper searched the web' : 'after a web search';
+            if (install.page.address === undefined)
+                return helper ? 'after a helper read a web page' : 'after reading a web page';
+            return helper ? `after a helper read ${install.page.address}` : `after reading ${install.page.address}`;
+        };
+        const named = (install) => {
+            const packages = [...new Set((install.scripts?.named ?? []).map((one) => one.package))];
+            return packages.length === 0 ? '' : ` (npm named ${packages.join(', ')})`;
+        };
+        return [
+            heading('Packages installed after a page'),
+            '',
+            ...shown.flatMap((install) => wrap(`· ${install.package} — ${after(install)} · an install script ran${named(install)}; what it did is in no record agentwhy reads · ${who(install.agentIndex)}, action ${install.step}`, this.#width - INDENT.length).map((line) => INDENT + line)),
             '',
         ];
     }

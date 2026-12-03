@@ -3,6 +3,7 @@
 import { constants } from 'node:fs';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, join, sep } from 'node:path';
+import { copyCommand } from '../shared/agentwhy-copy.js';
 import { parseJsonObject } from '../shared/json.js';
 import { PACKAGE } from '../shared/package-name.js';
 import { plainVersion } from '../shared/plain-version.js';
@@ -22,33 +23,115 @@ export class NodeAgentwhyInvocation {
     constructor(options) {
         this.#options = options;
     }
-    async find() {
+    find() {
+        return this.published();
+    }
+    async published() {
+        return (await this.#look()).invoke;
+    }
+    async forWriting(given) {
+        const project = given ?? this.#options.workingDirectory;
+        const { invoke, running } = await this.#look();
+        const { copier } = this.#options;
+        // J2's `agentwhy` stands (WR4): only the npx form becomes the copy.
+        if (invoke === INSTALLED || copier === undefined)
+            return { invoke, undo: NOTHING, kept: NOTHING };
+        const placing = copier(running);
+        let placed;
+        try {
+            placed = await placing.place(project);
+        }
+        catch {
+            // `place` says a refusal rather than throwing; anything it did not foresee keeps today's form all the same.
+            placed = { kind: 'refused', reason: 'unwritable' };
+        }
+        if (placed.kind === 'refused')
+            return { invoke, said: fellBack(placed.reason), undo: NOTHING, kept: NOTHING };
+        // WR3 as amended: only a copy this call made is taken back, once - one that was there may be another run's.
+        let undone = placed.kind !== 'placed';
+        const { script } = placed;
+        const undo = async () => {
+            if (undone)
+                return;
+            undone = true;
+            await placing.takeBack(script, project).catch(() => undefined);
+        };
+        // The final review's I2: another run may have taken this copy back between `place` and the write - its own undo, or
+        // Uninstall. Placed again, the same content is the same folder (WR3): there already, or made again under its name.
+        const kept = async () => {
+            undone = true;
+            await placing.place(project).catch(() => undefined);
+        };
+        return { invoke: copyCommand(placed.node, placed.script), undo, kept };
+    }
+    async wouldCopy(given) {
+        const project = given ?? this.#options.workingDirectory;
+        const { copier } = this.#options;
+        if (copier === undefined)
+            return false;
+        try {
+            const { invoke, running } = await this.#look();
+            // J2's `agentwhy` stands (WR4): only the npx form becomes the copy.
+            return invoke !== INSTALLED && (await copier(running).wouldPlace(project));
+        }
+        catch {
+            return false;
+        }
+    }
+    async copyNode() {
+        const { copier } = this.#options;
+        if (copier === undefined)
+            return undefined;
+        try {
+            return await copier((await this.#look()).running).node(this.#options.workingDirectory);
+        }
+        catch {
+            return undefined;
+        }
+    }
+    /** J2's answer, with the package this process runs from. */
+    async #look() {
         const { script, path, platform } = this.#options;
         const running = script === undefined ? undefined : await packageOf(script);
         const npx = published(running === undefined ? undefined : await versionIn(running));
         if (running === undefined || path === undefined)
-            return npx;
+            return { invoke: npx, running };
         for (const directory of path.split(delimiter)) {
             if (directory === '' || directory.split(sep).includes('node_modules'))
                 continue;
             if (platform === 'win32') {
                 const shim = await shimmed(directory);
                 if (shim !== undefined)
-                    return shim === running ? INSTALLED : npx;
+                    return { invoke: shim === running ? INSTALLED : npx, running };
                 continue;
             }
             const bin = await executable(join(directory, INSTALLED));
             // The first one found is the one a hook's shell runs, whichever package it is.
             if (bin !== undefined)
-                return (await packageOf(bin)) === running ? INSTALLED : npx;
+                return { invoke: (await packageOf(bin)) === running ? INSTALLED : npx, running };
         }
-        return npx;
+        return { invoke: npx, running };
     }
     async version() {
         const { script } = this.#options;
         const running = script === undefined ? undefined : await packageOf(script);
         return running === undefined ? undefined : versionIn(running);
     }
+}
+/** No copy was placed by this call: nothing to take back or to keep. */
+const NOTHING = async () => { };
+/** Why a writer fell back to the `npx` form, in plain words, for the line it prints (WR3, WR7). */
+const REFUSED = {
+    'not-a-release': 'this agentwhy is not a release it can copy',
+    'not-served': 'this agentwhy, or the Node running it, belongs to this project or was not installed by npm or the plugin',
+    'unsafe-home': 'a folder under ~/.agentwhy is a link, not yours, or others can write to it',
+    mismatch: 'the copy of this version there no longer matches it, and is left as it is',
+    unwritable: 'the copy could not be written',
+    unquotable: 'its path cannot be written into a hook safely on this computer',
+};
+/** The line a writer prints where no copy is used. */
+function fellBack(reason) {
+    return `agentwhy could not keep its own copy in your home folder (${REFUSED[reason]}), so this hook runs it through npx as before.`;
 }
 /**
  * The published way, written without `--yes`: a hook's first run installs without asking (JB5). Pinned to a release;

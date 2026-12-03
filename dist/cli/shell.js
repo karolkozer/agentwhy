@@ -1,9 +1,9 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
-import { homedir, tmpdir } from 'node:os';
+import { homedir, tmpdir, userInfo } from 'node:os';
 import { EXIT_CODE, HOOK_BLOCK_EXIT_CODE } from './exit-codes.js';
 import { runSwitching } from './project-switches.js';
-import { createCommandRouter, processReports, processServer } from '../composition-root.js';
+import { createCommandRouter, processDirectories, processReports, processServer } from '../composition-root.js';
 import { colourWanted } from '../shared/colour.js';
 // The shell: with `cli.ts`, which checks the Node before this file is loaded, the only code that touches `process`.
 async function main(argv) {
@@ -13,6 +13,9 @@ async function main(argv) {
         workingDirectory,
         ...seams,
         home: homedir(),
+        // UFD8: the home the fetch `update agentwhy` starts runs under, from the system's own record of this user - `homedir()`
+        // reads `HOME`, which a project's `env` can set.
+        systemHome: systemHome(),
         platform: process.platform,
         temporaryDirectory: tmpdir(),
         // Who this process is, for the one store that keeps a file in the shared temporary directory and has to know
@@ -62,7 +65,9 @@ async function main(argv) {
     const server = processServer();
     // V14, amended 2026-10-07: the reports every run of the process wrote, so a switch reads no conversation twice.
     const reports = processReports();
-    const result = await runSwitching((workingDirectory, args, seams) => createCommandRouter({ ...environmentAt(workingDirectory, seams), server, reports }).route(args), process.cwd(), argv, write);
+    const result = await runSwitching((workingDirectory, args, seams) => createCommandRouter({ ...environmentAt(workingDirectory, seams), server, reports }).route(args), process.cwd(), argv, write, 
+    // UF3: where `start --project` names a folder, whether it is one.
+    processDirectories());
     return write(result);
 }
 /** A result, written where it belongs: the output to stdout, a refusal to stderr. The exit code it carries is returned. */
@@ -91,5 +96,14 @@ export async function runShell() {
     catch (error) {
         process.stderr.write(`agentwhy: unexpected error: ${error instanceof Error ? error.message : String(error)}\n`);
         process.exitCode = EXIT_CODE.unexpected;
+    }
+}
+/** The system's answer for this user's home, or `undefined` where it has none (no entry for the user, for one). */
+function systemHome() {
+    try {
+        return userInfo().homedir || undefined;
+    }
+    catch {
+        return undefined;
     }
 }

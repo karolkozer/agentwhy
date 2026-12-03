@@ -39,17 +39,25 @@ export class GlobalProtect {
             return listed;
         return { ...listed, output: `${listed.output}  ${KEPT_FOR_CODEX}\n\n` };
     }
-    /** GD23: the computer's alerts, read as the global file holds them. Codex needs nothing written for them (CX9). */
+    /** GD23: whether the computer's alerts run - written, and their copy there (WR10). Codex needs nothing written for them (CX9). */
     alertsOn() {
         return this.#dependencies.global.alertsOn();
+    }
+    /** GD23: whether the global file holds the computer's alerts, whatever they run - what Uninstall takes out. */
+    alertsWritten() {
+        return this.#dependencies.global.alertsWritten();
     }
     /** GD23: the computer's alerts turned on or off - the global file's one hook, and nothing of Codex's. */
     alerts(on, options) {
         return this.#dependencies.global.alerts(on, options);
     }
-    /** RW12: the computer's check of shell commands in Claude Code, read as the global file holds it. */
+    /** RW12: whether the computer's check of shell commands in Claude Code runs - written, and its copy there (WR10). */
     refuseOn() {
         return this.#dependencies.global.refuseOn();
+    }
+    /** RW14: whether the global file holds the computer's check, whatever it runs - what Uninstall takes out. */
+    refuseWritten() {
+        return this.#dependencies.global.refuseWritten();
     }
     /** RW12: on or off - Claude Code's alone; Codex's check is the person's own already, in every session (AO1). */
     refuse(on, options) {

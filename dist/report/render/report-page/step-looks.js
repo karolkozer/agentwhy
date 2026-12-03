@@ -44,6 +44,9 @@ export function foldKey(step) {
     // WK7: a key written over, or a write stopped over one, is said on its own row, whatever file it names.
     if (step.gave !== undefined || step.keyWrite !== undefined)
         return undefined;
+    // IA4, plan B9: an install a page named, and the web step that named it, keep their own rows - so each keeps its anchor.
+    if (step.installs !== undefined || step.named !== undefined)
+        return undefined;
     const file = strongestFile(step);
     if (file === undefined) {
         if (step.outcome !== 'succeeded')

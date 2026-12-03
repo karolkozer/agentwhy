@@ -6,16 +6,19 @@ export const TOOL_PROFILES = {
     Edit: profile(['file_path'], [], 'none', { removedTextKeys: ['old_string'] }),
     Write: profile(['file_path'], [], 'none', { removedTextKeys: [] }),
     NotebookEdit: profile(['notebook_path'], [], 'none'),
-    Bash: profile([], ['command'], 'listing'),
+    // IA2, plan B8: a shell line that fetches an address off this machine is a page read.
+    // B17: `run_in_background: true` on 256 of 256 background calls, each result only its start (2026-11-29).
+    Bash: { ...profile([], ['command'], 'listing'), web: 'shell-fetch', backgroundKey: 'run_in_background' },
     // `2026-10-12-powershell-on-windows.md` PWB1: Claude Code's shell on Windows, a PowerShell line in `command`.
-    PowerShell: { ...profile([], ['command'], 'listing'), commandLanguage: 'powershell' },
+    PowerShell: { ...profile([], ['command'], 'listing'), commandLanguage: 'powershell', web: 'shell-fetch' },
     Grep: profile(['path'], [], 'listing'),
     Glob: profile(['path'], [], 'listing'),
     Agent: profile([], [], 'none'),
     Skill: profile([], [], 'none'),
     ToolSearch: profile([], [], 'none'),
-    WebFetch: profile([], [], 'none'),
-    WebSearch: profile([], [], 'none'),
+    // IA2, IAB10: `WebFetch` reads the page its `url` names, and `WebSearch` a search whose query is no address (B7).
+    WebFetch: { ...profile([], [], 'none'), web: { kind: 'page', addressKey: 'url' } },
+    WebSearch: { ...profile([], [], 'none'), web: { kind: 'search' } },
 };
 /**
  * An unknown tool is treated as the noisiest possibility rather than passed over: everything it was given may
@@ -42,6 +45,45 @@ export function mcpToolOf(toolName) {
 }
 const MCP_PREFIX = 'mcp';
 const MCP_SEPARATOR = '__';
+/**
+ * `2026-11-28-an-install-after-a-page.md` IA2, IAB13: the MCP tools that read a web page, by server and tool, with the input key
+ * holding its address where they take one. Counted over 1 150 of the maintainer's transcripts: the built-in browser's
+ * `navigate` 721 calls (`url` in all 721), `get_page_text` 67, `read_page` 14; Claude in Chrome's `navigate` 43 (`url` 43),
+ * `get_page_text` 13, `read_page` 11. A tool acting on a page or holding many actions - `find`, `javascript_tool`,
+ * `browser_batch`, `computer` - is not counted as reading one, and no other server is listed.
+ */
+const BROWSER_READS = {
+    navigate: { addressKey: 'url' },
+    get_page_text: {},
+    read_page: {},
+};
+export const WEB_MCP_TOOLS = {
+    Claude_Browser: BROWSER_READS,
+    'claude-in-chrome': BROWSER_READS,
+};
+/**
+ * The entry of `WEB_MCP_TOOLS` an MCP call is, also where another server's prefix carries the browser's name
+ * (`mcp__<server>__Claude_Browser__navigate`, IAB13). Undefined for any other tool.
+ */
+export function webMcpTool(mcp) {
+    const parts = [mcp.server, ...mcp.tool.split(MCP_SEPARATOR)];
+    for (let at = 0; at < parts.length - 1; at += 1) {
+        const server = parts[at];
+        const tool = parts.slice(at + 1).join(MCP_SEPARATOR);
+        if (Object.hasOwn(WEB_MCP_TOOLS, server)) {
+            const tools = WEB_MCP_TOOLS[server];
+            return Object.hasOwn(tools, tool) ? tools[tool] : undefined;
+        }
+    }
+    return undefined;
+}
+/**
+ * `2026-11-28-an-install-after-a-page.md` IAB11: how Claude Code opens the result of a shell command that ran and ended with a
+ * non-zero code - `Exit code N` on the first line, the result marked `is_error`. Measured on Claude Code 2.1.308: 4 of 4 such
+ * calls (3 `npm install`s ending `E404`, an `ls` of a missing file); none of the 13 calls its permission check or a hook stopped,
+ * also marked `is_error`, opens so. Anchored, so the words inside a result's text are not this line.
+ */
+export const SHELL_EXIT_LINE = /^Exit code \d+/;
 /**
  * The Grep tool prints the lines it matched only when its input asks for them; by default it prints file names
  * (`search-hits-are-reads` H1). Measured on the maintainer's transcripts of 2026-09-24: no call of it at all - every

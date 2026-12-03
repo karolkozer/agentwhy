@@ -38,7 +38,7 @@ export async function refuseProjectAbove(files, folder, home, walk = {}) {
             for (const file of [SETTINGS_FILES.local, SETTINGS_FILES.shared]) {
                 const settingsPath = join(at, SETTINGS_FILES.directory, file);
                 const settings = parseJsonObject((await textOrUndefined(files, settingsPath)) ?? '');
-                const command = settings === undefined ? undefined : refuseCommandIn(settings);
+                const command = settings === undefined ? undefined : refuseCommandIn(settings, walk.invocations);
                 if (command !== undefined)
                     return answer({ project: at, settingsPath, command });
             }

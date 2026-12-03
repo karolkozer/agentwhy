@@ -5,17 +5,22 @@ import { SETTINGS_FILES } from '../../adapter/claude-code/contract/settings.js';
 import { fileRulePathOf } from '../../adapter/claude-code/policy/deny-rules.js';
 import { fileRulesIn, isDenied } from '../../adapter/claude-code/settings/deny-entries.js';
 import { ADDED_LATER, holdsKeySwap, missingHookEntries } from '../../adapter/claude-code/settings/hook-entries.js';
+import { FileAccessError } from '../../ports/file-access-error.js';
 /**
  * A settings file, read the way `init` reads it. Absent is an answer - a project nobody set up has none - and a file
- * that is not a JSON object is `unreadable`, so nothing is drawn from a guess about what it holds.
+ * that is not a JSON object is `unreadable`, so nothing is drawn from a guess about what it holds. A file there and not
+ * read - no permission, a folder of that name, a disk or a system that failed the read - is `unreadable` too, never absent
+ * (`2026-11-28-a-cloned-repos-hooks.md` CR1, `2026-11-17-a-test-for-the-kind.md` TK2). Only `not-found` is absent. No
+ * failure propagates: every caller answers `unreadable`, and a page built over many projects must not fail on one read
+ * (`EMFILE`, `EIO`), as none did before the port's failures were told apart.
  */
 export async function readSettingsFile(files, path) {
     let text;
     try {
         text = await files.readText(path);
     }
-    catch {
-        return undefined;
+    catch (error) {
+        return error instanceof FileAccessError && error.failure === 'not-found' ? undefined : 'unreadable';
     }
     try {
         const settings = JSON.parse(text);

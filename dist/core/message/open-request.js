@@ -13,6 +13,12 @@ const PHRASES = [
     new RegExp(`^(?:otwórz|otworz|pokaż|pokaz|uruchom|włącz|wlacz)(?: mi)? (?:(?:(?<before>raport)|stronę|strone|dashboard|panel) )?${NAME}(?: (?:(?<report>raport)|stronę|strone|dashboard|panel))?(?: (?:proszę|prosze))?$`),
     new RegExp(`^(?:öffne|oeffne|zeig|zeige|starte)(?: mir)? (?:den |die |das )?(?:(?:(?<before>bericht)|seite|dashboard) von )?${NAME}(?: (?:(?<report>bericht)|seite|dashboard))?(?: bitte)?$`),
 ];
+/** UF1's list: a verb is required, and there is no noun after the name. Text reaching these is lower case. */
+const UPDATES = [
+    new RegExp(`^(?:update|upgrade) ${NAME}(?: please)?$`),
+    new RegExp(`^(?:zaktualizuj|uaktualnij) ${NAME}(?: (?:proszę|prosze))?$`),
+    new RegExp(`^(?:aktualisiere|update) ${NAME}(?: bitte)?$`),
+];
 /**
  * Whether a message, whole, asks to open agentwhy (`2026-11-24-open-agentwhy-from-the-chat.md` RO1): one of a closed list
  * of phrases, in any of the three languages. A mention of agentwhy inside a longer message is work on it or a question
@@ -30,6 +36,18 @@ export function openRequest(text, pastes) {
             return found.groups?.['report'] !== undefined || found.groups?.['before'] !== undefined ? 'report' : 'page';
     }
     return undefined;
+}
+/**
+ * Whether a message, whole, asks to update agentwhy (`2026-11-25-update-agentwhy-from-the-chat.md` UF1, UF7): RO1's guards
+ * and comparison, a verb of its own and no noun. Never true of a message `openRequest` answers.
+ */
+export function updateRequest(text, pastes) {
+    if (pastes.length > 0 || text.length > LONGEST * 2)
+        return false;
+    const said = plain(text);
+    if (said.length > LONGEST || said.includes('\n'))
+        return false;
+    return UPDATES.some((phrase) => phrase.test(said));
 }
 /** The message as the list is written: composed, lower case, one space, with no quotes around it and no closing mark. */
 function plain(text) {

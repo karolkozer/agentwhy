@@ -29,6 +29,7 @@ export async function projectsHolding(files, home, places, own, options) {
         seen,
         ...(options.leftAlone === undefined ? {} : { leftAlone: options.leftAlone }),
         ...(options.mayHold === undefined ? {} : { mayHold: options.mayHold }),
+        ...(options.invocations === undefined ? {} : { invocations: options.invocations }),
     };
     for (const place of places.slice(0, options.most)) {
         const project = await refuseProjectAbove(files, place, home, walk);
@@ -72,6 +73,7 @@ export async function rulesOfConversation(files, home, model, own, workingDirect
         leftAlone: (folder) => leftAlone(folder, workingDirectory, home),
         ...(listing.seen === undefined ? {} : { seen: listing.seen }),
         ...(listing.mayHold === undefined ? {} : { mayHold: listing.mayHold }),
+        ...(listing.invocations === undefined ? {} : { invocations: listing.invocations }),
     });
     return rulesOfProjects(files, home, projects);
 }

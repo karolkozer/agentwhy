@@ -36,6 +36,7 @@ import { helperDrawers, HELPERS_SCRIPT, HELPERS_VIEW_STYLE, helpersView } from '
 import { fileNames, nameOf, titleOf } from './item-names.js';
 import { BY_FOLDER_SCRIPT, BY_FOLDER_STYLE } from './by-folder-view.js';
 import { STEP_BY_STEP_STYLE } from './step-by-step-view.js';
+import { INSTALL_LINES_STYLE } from './install-lines.js';
 import { MODEL_CHIPS_STYLE } from './model-chips.js';
 import { modeSubject, modeWindows, MODE_WINDOW_STYLE, TRAVELS, windowProject } from './mode-window.js';
 import { protectPatterns } from './protect-patterns.js';
@@ -117,7 +118,7 @@ export class ReportPageRenderer {
             { name: 'rp.nav.advanced', href: '#advanced' },
         ];
         // CP20, CB10: the AI this conversation was with, where agentwhy's protection does not reach it - the windows name it.
-        const uncovered = uncoveredAi(report, page.checkRuns);
+        const uncovered = uncoveredAi(report, page.checkRuns, page.checkGone);
         // Where blocking reaches the AI, a Track sentence still promises no message in the chat it does not get (TRACK_TOLD).
         const untold = uncovered === undefined ? untoldAi(report) : undefined;
         return pageShell({
@@ -126,7 +127,7 @@ export class ReportPageRenderer {
             styles: [APP_SIDEBAR_STYLE, BUTTON_STYLE, HERO_STYLE, GUIDE_CARD_STYLE, PROGRESS_STYLE, TAG_STYLE, TASK_LIST_STYLE, POPUP_STYLE,
                 CHECKLIST_STYLE, ASK_PANEL_STYLE, FILE_CHIP_STYLE, CONFIRM_DIALOG_STYLE, AVATAR_STYLE, PILL_TABS_STYLE, STAT_STYLE, TO_DO_VIEW_STYLE, FIX_WIZARD_STYLE,
                 STORY_WINDOW_STYLE, DRAWER_STYLE, FOLD_LINE_STYLE, HELPERS_VIEW_STYLE, DATA_TABLE_STYLE, LABELLED_SELECT_STYLE, STATUS_ICON_STYLE, FILE_PATH_STYLE, FILES_VIEW_STYLE,
-                ADVANCED_VIEW_STYLE, CALLOUT_STYLE, RECORD_VIEW_STYLE, REPORT_VIEWS_STYLE, MODE_WINDOW_STYLE, STEP_BY_STEP_STYLE, BY_FOLDER_STYLE, TOOL_WINDOW_STYLE, MODEL_CHIPS_STYLE],
+                ADVANCED_VIEW_STYLE, CALLOUT_STYLE, RECORD_VIEW_STYLE, REPORT_VIEWS_STYLE, MODE_WINDOW_STYLE, STEP_BY_STEP_STYLE, INSTALL_LINES_STYLE, BY_FOLDER_STYLE, TOOL_WINDOW_STYLE, MODEL_CHIPS_STYLE],
             scripts: [POPUP_SCRIPT, CHECKLIST_SCRIPT, ASK_PANEL_SCRIPT, FILE_CHIP_SCRIPT, PILL_TABS_SCRIPT, FIX_WIZARD_SCRIPT, HELPERS_SCRIPT, BY_FOLDER_SCRIPT, FILES_SCRIPT, ADVANCED_SCRIPT, REPORT_VIEWS_SCRIPT],
             sidebar: appSidebar({ home: page.withIndexLink ? 'index.html' : '#todo', items: nav, showProject: false }),
             main: '<section id="todo" data-view>' + toDoView(items, report, done, gapsUnderAnswer(report), clock, rows, { back: page.withIndexLink, ...(page.title === undefined ? {} : { title: page.title }), ...(page.heldIn === undefined ? {} : { heldIn: page.heldIn }) }, names) + '</section>' +
@@ -183,8 +184,8 @@ function protectWindow(row, at, patterns, names, project, uncovered, untold) {
         inLanguages((t) => t(key, { name: '<code>' + name + '</code>' })) + '</label>';
     const say = (key) => inLanguages((t) => t(key));
     // CP20: where agentwhy's protection does not reach this conversation's AI, no sentence promises it and one names it.
-    const words_ = (key) => (uncovered === undefined ? key : 'nc.' + key);
-    const detail = uncovered === undefined ? {} : { detail: inLanguages((t) => t('nc.detail', { ai: e(uncovered) })) };
+    const words_ = (key) => (uncovered === undefined ? key : uncovered.words + '.' + key);
+    const detail = uncovered === undefined ? {} : { detail: inLanguages((t) => t(uncovered.words + '.detail', { ai: e(uncovered.ai) })) };
     // BT8: Block hands over `init --protect`, as it always has; no flag writes a told list, so Track hands over the
     // command that opens the page where the change can be made, as Settings' own switch does.
     const handover = (which, body) => '<div class="wz-handover" data-note-command="' + which + '" hidden><p class="wz-handover-text">' + body + '</p>' + commandRow() + '</div>';

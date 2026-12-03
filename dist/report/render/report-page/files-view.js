@@ -216,7 +216,7 @@ export function protectionWords(row, uncovered, untold) {
     // A tracked read of an AI agentwhy says nothing of in the chat is said as seen in the report alone.
     if (!named && untold !== undefined && key === 'fl.w.prot.told')
         return inLanguages((t) => t('nt.' + key, { ai: e(untold) }));
-    return inLanguages((t) => (named ? t('nc.' + key, { ai: e(uncovered), project }) : t(key, { project })));
+    return inLanguages((t) => (named ? t(uncovered.words + '.' + key, { ai: e(uncovered.ai), project }) : t(key, { project })));
 }
 /** The look of a private file in its row, said of that one file (P35). */
 const LOOK = { read: 'read', opened: 'opened', name: 'name', unknown: 'unchecked', stopped: 'stopped' };
@@ -667,10 +667,14 @@ export const FILES_VIEW_STYLE = String.raw `
 const PROMISED = new Set(['fl.w.prot.yes', 'fl.w.prot.computer', 'fl.w.prot.elsewhere', 'fl.w.prot.told']);
 /**
  * The AI this conversation was with, where agentwhy's protection does not reach it; absent where it does - by itself, or
- * through a check of agentwhy's read as running when the page was written (CB10).
+ * through a check of agentwhy's read as running when the page was written (CB10). WR10: `checkGone`, read when the page was
+ * written, is a check that does not run - its copy is gone - and the page promises nothing of it, whatever AI it is.
  */
-export function uncoveredAi(report, checkRuns) {
-    return PROTECTION_REACHES[report.scope.provider] || checkRuns === true ? undefined : PROVIDER_NAMES[report.scope.provider];
+export function uncoveredAi(report, checkRuns, checkGone) {
+    const ai = PROVIDER_NAMES[report.scope.provider];
+    if (checkGone !== undefined)
+        return { ai, words: checkGone === 'gone' ? 'gc' : checkGone === 'unvouched' ? 'uv' : 'uk' };
+    return PROTECTION_REACHES[report.scope.provider] || checkRuns === true ? undefined : { ai, words: 'nc' };
 }
 /** The AI this conversation was with, where agentwhy does not tell the person in the chat that it read a tracked file. */
 export function untoldAi(report) {

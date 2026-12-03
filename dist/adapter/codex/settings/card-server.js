@@ -3,8 +3,14 @@
 import { join } from 'node:path';
 import { FileAccessError } from '../../../ports/file-access-error.js';
 import { USER_HOOKS } from '../contract/hooks.js';
+import { copyCommand, copyOf } from '../../../shared/agentwhy-copy.js';
 import { isPlainInvocation } from '../../../shared/plain-invocation.js';
 import { tomlLines } from './hook-approval.js';
+/**
+ * `2026-11-25-what-a-hook-runs.md` WR4, WR12: the one environment agentwhy's table sets, and only where it runs a copy kept in
+ * the home folder - `NODE_OPTIONS` cleared, as the copy's hook command clears it, since Codex starts a server with no shell.
+ */
+export const COPY_ENV = { NODE_OPTIONS: '' };
 /** For whoever reads the file. Codex drops comments from these tables when it writes one itself, so nothing is told from it. */
 const OWN_COMMENT = '# agentwhy\'s card in Codex\'s desktop app; `agentwhy init --remove --codex-card` takes it out.';
 const HEADER = /^\s*\[/;
@@ -16,12 +22,28 @@ const SERVERS_HEADER = /^\s*\[\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\
 export const DISABLED = /^\s*("?)enabled\1\s*=\s*false\s*(?:#.*)?$/;
 const COMMAND = /^command\s*=\s*("(?:[^"\\]|\\.)*")\s*$/;
 const ARGS = /^args\s*=\s*(\[.*\])\s*$/;
+/** `env` written inline, as agentwhy writes it: its keys and values read by `envOf`. */
+const ENV = /^env\s*=\s*\{(.*)\}\s*$/;
+/** The table of its own Codex may write the env in, under agentwhy's. */
+const ENV_HEADER = /^\[mcp_servers\.agentwhy\.env\]\s*(?:#.*)?$/;
+/** One key of an env, bare or quoted, and its value, a basic string. */
+const ENV_PAIR = /^\s*(?:([A-Za-z0-9_-]+)|"([A-Za-z0-9_-]+)")\s*=\s*("(?:[^"\\]|\\.)*")\s*$/;
 const STARTUP_SECONDS = 30;
 /** As agentwhy writes it, and as Codex writes it again. */
 const STARTUP = /^startup_timeout_sec\s*=\s*30(?:\.0+)?\s*$/;
 /** An answer may wait 40 s for a first reading (CV17), and a report 45. */
 const TOOL_SECONDS = 120;
 const OTHERWISE = 'a server named agentwhy is written there in a form agentwhy does not edit';
+/**
+ * The invocation a card runs, as a hook's command would name it - a copy's in its one quoted form (`2026-11-25-what-a-hook-runs.md`
+ * WR7a) - for the readers of a hook's: what keeps it, and what reads its release (WR8).
+ */
+export function cardInvocation(card) {
+    const [node, script] = card.run;
+    if (card.env !== undefined)
+        return node === undefined || script === undefined ? undefined : copyCommand(node, script);
+    return card.run.slice(0, -1).join(' ');
+}
 export function cardServerIn(toml) {
     const found = find(toml);
     if (typeof found === 'string')
@@ -33,33 +55,133 @@ export function cardServerIn(toml) {
     const disabled = body.some((line, at) => !found.opaque[own[0] + 1 + at] && DISABLED.test(line));
     const command = textOf(body.map((line) => COMMAND.exec(line)?.[1]).find((one) => one !== undefined));
     const args = listOf(body.map((line) => ARGS.exec(line)?.[1]).find((one) => one !== undefined));
-    // agentwhy's own by what it holds: agentwhy in plain words, run as the setup runs it. Anything else there is the person's.
-    const ours = command !== undefined && args !== undefined && isCardRun([command, ...args]) && body.some((line) => STARTUP.test(line));
-    return ours ? { kind: 'own', run: [command, ...args], disabled } : { kind: 'yours', disabled };
+    const env = envIn(found);
+    // agentwhy's own by what it holds: agentwhy in plain words, run as the setup runs it. Anything else there is the person's. An
+    // env in a form not read here leaves an `npx` card agentwhy's, as before the copy; a copy's card needs its `NODE_OPTIONS`.
+    const ours = command !== undefined && args !== undefined && isCardRun([command, ...args], env ?? undefined) && body.some((line) => STARTUP.test(line));
+    return ours ? { kind: 'own', run: [command, ...args], ...(env === undefined || env === null ? {} : { env }), disabled } : { kind: 'yours', disabled };
 }
-/** Whether these words run agentwhy's card, named in plain words (J4). */
-export function isCardRun(run) {
-    return run.at(-1) === 'cards' && isPlainInvocation(run.slice(0, -1).join(' '));
+/**
+ * Whether these words, and this environment, run agentwhy's card: agentwhy named in plain words (J4) with no environment, or
+ * - `2026-11-25-what-a-hook-runs.md` WR4, WR12 - Node and the script of a copy kept in a home folder, as `copyOf` reads one,
+ * with `COPY_ENV` and nothing else. Codex starts a server with no shell, so the copy's hook command split into words -
+ * `NODE_OPTIONS=` first - is no card: Codex would run `NODE_OPTIONS=` as a program.
+ */
+export function isCardRun(run, env) {
+    if (run.at(-1) !== 'cards')
+        return false;
+    const [node, script, ...rest] = run;
+    // A copy's card: its `NODE_OPTIONS` cleared, whatever else the person set beside it.
+    if (rest.length === 1 && node !== undefined && script !== undefined && copyOf(copyCommand(node, script)) !== undefined)
+        return env?.['NODE_OPTIONS'] === '';
+    // Any other: agentwhy in plain words, and whatever env the person gave it.
+    const invocation = run.slice(0, -1).join(' ');
+    return isPlainInvocation(invocation) && copyOf(invocation) === undefined;
 }
-/** The file with agentwhy's table running this, added at its end or brought up to date; every other line as it was. */
-export function withCardServer(toml, run) {
+/**
+ * The file with agentwhy's table running this, added at its end or brought up to date; every other line as it was. `env` is what
+ * this run needs set - `COPY_ENV` for a copy - merged over the env the person gave the table: a card moved to the copy keeps their
+ * keys and has `NODE_OPTIONS = ""` set; moved back, that cleared `NODE_OPTIONS` goes and their keys stay.
+ */
+export function withCardServer(toml, run, env) {
     const held = cardServerIn(toml);
     if (held.kind === 'unsafe')
         return held;
-    if (!isCardRun(run))
+    if (held.kind === 'yours') {
+        return isCardRun(run, env) ? { kind: 'unsafe', reason: 'a server named agentwhy is there already, added by you' } : { kind: 'unsafe', reason: 'what would run the card is not agentwhy in plain words' };
+    }
+    const found = held.kind === 'own' ? find(toml) : undefined;
+    const heldEnv = found === undefined ? undefined : envIn(found);
+    const copying = env?.['NODE_OPTIONS'] === '';
+    if (copying && heldEnv === null)
+        return { kind: 'unsafe', reason: 'its env is written in a form agentwhy does not edit' };
+    // `keep`: the env lines stay exactly as they are.
+    const next = heldEnv === null ? 'keep' : copying ? { ...heldEnv, ...env } : withoutCleared(heldEnv);
+    if (!isCardRun(run, next === 'keep' ? undefined : next))
         return { kind: 'unsafe', reason: 'what would run the card is not agentwhy in plain words' };
-    if (held.kind === 'yours')
-        return { kind: 'unsafe', reason: 'a server named agentwhy is there already, added by you' };
     const command = `command = ${quoted(run[0] ?? '')}`;
     const args = `args = [${run.slice(1).map(quoted).join(', ')}]`;
-    if (held.kind === 'own') {
-        const { lines, ranges } = find(toml);
+    const envLine = next === 'keep' || next === undefined || Object.keys(next).length === 0 ? undefined : `env = { ${Object.entries(next).map(([key, value]) => `${key} = ${quoted(value)}`).join(', ')} }`;
+    if (found !== undefined) {
+        const { lines, opaque, ranges } = found;
         const [start, end] = ranges[0];
-        return { kind: 'edited', text: lines.map((line, at) => (at <= start || at >= end ? line : COMMAND.test(line) ? command : ARGS.test(line) ? args : line)).join('\n') };
+        const same = next === 'keep' || heldEnv === null || (heldEnv === undefined ? envLine === undefined : next !== undefined && sameEnv(heldEnv, next));
+        const envTable = ranges.slice(1).find(([at]) => ENV_HEADER.test(lines[at] ?? ''));
+        // A changed env is written inline, after `args`; the table of its own Codex may have written goes with the old one.
+        const gone = new Set(!same && envTable !== undefined ? rangeLines(lines, opaque, envTable) : []);
+        const edited = lines.flatMap((line, at) => {
+            if (gone.has(at))
+                return [];
+            if (at <= start || at >= end)
+                return [line];
+            if (COMMAND.test(line))
+                return [command];
+            if (ARGS.test(line))
+                return !same && envLine !== undefined ? [args, envLine] : [args];
+            if (ENV.test(line) && !opaque[at])
+                return same ? [line] : [];
+            return [line];
+        });
+        return { kind: 'edited', text: edited.join('\n') };
     }
     const base = toml === '' || toml.endsWith('\n') ? toml : `${toml}\n`;
-    const table = ['[mcp_servers.agentwhy]', OWN_COMMENT, command, args, `startup_timeout_sec = ${STARTUP_SECONDS}`, `tool_timeout_sec = ${TOOL_SECONDS}`].join('\n');
+    const table = ['[mcp_servers.agentwhy]', OWN_COMMENT, command, args, ...(envLine === undefined ? [] : [envLine]), `startup_timeout_sec = ${STARTUP_SECONDS}`, `tool_timeout_sec = ${TOOL_SECONDS}`].join('\n');
     return { kind: 'edited', text: `${base}${base === '' ? '' : '\n'}${table}\n` };
+}
+/** The env with the cleared `NODE_OPTIONS` a copy's card sets taken out; the person's own value of it stays. */
+function withoutCleared(env) {
+    if (env === undefined || env['NODE_OPTIONS'] !== '')
+        return env;
+    const { NODE_OPTIONS: _cleared, ...rest } = env;
+    return rest;
+}
+/**
+ * The env agentwhy's table sets - inline, or in the table of its own Codex may write - `undefined` where it sets none, and
+ * `null` where it sets one in a form not read here, or in both places: a table agentwhy does not edit.
+ */
+function envIn(found) {
+    const own = found.ranges[0];
+    if (own === undefined)
+        return undefined;
+    const inline = found.lines.slice(own[0] + 1, own[1]).flatMap((line, at) => (found.opaque[own[0] + 1 + at] ? [] : [ENV.exec(line)?.[1]])).filter((one) => one !== undefined);
+    const tables = found.ranges.slice(1).filter(([at]) => ENV_HEADER.test(found.lines[at] ?? ''));
+    if (inline.length + tables.length > 1)
+        return null;
+    if (inline[0] !== undefined)
+        return envOf(inline[0].split(','));
+    const table = tables[0];
+    if (table === undefined)
+        return undefined;
+    return envOf(found.lines.slice(table[0] + 1, table[1]).filter((line, at) => !found.opaque[table[0] + 1 + at] && !/^\s*(?:#.*)?$/.test(line)));
+}
+/** `key = "value"` pairs as an env; `null` where any is in another form, or a key is named twice. */
+function envOf(pairs) {
+    const env = {};
+    for (const pair of pairs.filter((one) => one.trim() !== '')) {
+        const match = ENV_PAIR.exec(pair);
+        const key = match?.[1] ?? match?.[2];
+        const value = textOf(match?.[3]);
+        if (key === undefined || value === undefined || key in env)
+            return null;
+        env[key] = value;
+    }
+    return env;
+}
+function sameEnv(one, other) {
+    const keys = Object.keys(one);
+    return keys.length === Object.keys(other).length && keys.every((key) => Object.hasOwn(other, key) && other[key] === one[key]);
+}
+/** A table's lines up to its last key, and the blank line before it, which was written with it: what `withoutCardServer` takes out. */
+function rangeLines(lines, opaque, [start, end]) {
+    let last = end - 1;
+    while (last > start && !opaque[last] && /^\s*(?:#.*)?$/.test(lines[last] ?? ''))
+        last -= 1;
+    const taken = [];
+    for (let at = start; at <= last; at += 1)
+        taken.push(at);
+    if (start > 0 && (lines[start - 1] ?? '').trim() === '')
+        taken.push(start - 1);
+    return taken;
 }
 /**
  * The file without agentwhy's table and the tables Codex may have written under it - left behind, they would be a server with no command,
@@ -72,18 +194,8 @@ export function withoutCardServer(toml) {
     if (held.kind !== 'own')
         return { kind: 'edited', text: toml };
     const { lines, opaque, ranges } = find(toml);
-    const gone = new Set();
-    for (const [start, end] of ranges) {
-        // Up to its last key: a comment or a blank after that is the person's, or the next table's.
-        let last = end - 1;
-        while (last > start && !opaque[last] && /^\s*(?:#.*)?$/.test(lines[last] ?? ''))
-            last -= 1;
-        for (let at = start; at <= last; at += 1)
-            gone.add(at);
-        // The blank line before it was written with it.
-        if (start > 0 && (lines[start - 1] ?? '').trim() === '')
-            gone.add(start - 1);
-    }
+    // Each up to its last key - a comment or a blank after that is the person's, or the next table's - and the blank before it.
+    const gone = new Set(ranges.flatMap((range) => rangeLines(lines, opaque, range)));
     return { kind: 'edited', text: lines.filter((_, at) => !gone.has(at)).join('\n') };
 }
 /** Where agentwhy's table and those under it are; why a line edit would not read the file, where it would not. */

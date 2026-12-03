@@ -247,7 +247,7 @@ function uninstallWindow(view) {
         glyph: '',
         title: inLanguages((t) => t('set.confirm.uninstall')),
         subject: '',
-        sentence: inLanguages((t) => t('set.confirm.uninstall.text') + (files.includes('shared') ? ' ' + t('set.confirm.everyone') : '')),
+        sentence: inLanguages((t) => t('set.confirm.uninstall.text') + (files.includes('shared') ? ' ' + t('set.confirm.everyone') : '') + ' ' + t('set.confirm.uninstall.copies')),
         ...pluginStays(view.plugin),
         option: codex + copilot,
         note: say(),

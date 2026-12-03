@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { SETTINGS_FILES } from '../../adapter/claude-code/contract/settings.js';
 import { keysHiddenAt } from '../../adapter/claude-code/settings/key-swap-project.js';
 import { refuseProjectAbove, refuseRulesOf } from '../../adapter/claude-code/settings/refuse-project.js';
+import { ownInvocations } from '../own-checks.js';
 import { everywhereWatchEvents } from '../../adapter/claude-code/settings/hook-entries.js';
 import { STOP } from '../../adapter/claude-code/contract/hooks.js';
 import { STOP as STOP_INPUT } from '../../adapter/codex/contract/hooks.js';
@@ -22,6 +23,8 @@ import { CODEX_REQUESTS } from './render/codex-request-words.js';
  * the project's rules - the ones Codex's `refuse` reads.
  */
 export function codexTurnFormat(files, refusals, home) {
+    // `2026-11-26-a-check-that-names-no-agentwhy.md` NA1: a project is found as `refuse --codex` finds it, by the computer's checks too.
+    const walk = async () => ({ invocations: await ownInvocations(files, home) });
     return {
         readStop: parseCodexStopInput,
         readPrompt: parseCodexUserPromptSubmitInput,
@@ -31,16 +34,16 @@ export function codexTurnFormat(files, refusals, home) {
         readerOfPrompt: (text) => codexReaderOf(files, transcriptIn(text)),
         projectOf: async (text) => {
             const folder = codexStopFolder(text);
-            return folder === undefined ? undefined : (await refuseProjectAbove(files, folder, home))?.project;
+            return folder === undefined ? undefined : (await refuseProjectAbove(files, folder, home, await walk()))?.project;
         },
         stoppedIn: (text) => refusals.find(text),
         requests: CODEX_REQUESTS,
         sessionKey: (id) => sessionKey({ id, provider: 'codex' }),
-        settingsFor: (text) => rulesOfProject(files, codexStopFolder(text), home),
+        settingsFor: async (text) => rulesOfProject(files, codexStopFolder(text), home, await walk()),
         // CX9 with AO5: watched where a project above the turn's folder runs `refuse` - as `refuse --codex` finds it.
         watchedHere: async (text) => {
             const folder = codexStopFolder(text);
-            if (folder !== undefined && (await refuseProjectAbove(files, folder, home)) !== undefined)
+            if (folder !== undefined && (await refuseProjectAbove(files, folder, home, await walk())) !== undefined)
                 return true;
             // `protected-everywhere` GD23: where the computer's alerts are on, every project is watched - Codex's too.
             return computerAlertsOn(files, home);
@@ -65,10 +68,10 @@ async function computerAlertsOn(files, home) {
  * was clean over a file `refuse` protects. Where it names none, the local file, then the shared one, as before. A
  * policy file is not a settings path, so it reads as none.
  */
-async function rulesOfProject(files, folder, home) {
+async function rulesOfProject(files, folder, home, walk) {
     if (folder === undefined)
         return undefined;
-    const found = await refuseProjectAbove(files, folder, home);
+    const found = await refuseProjectAbove(files, folder, home, walk);
     if (found === undefined)
         return undefined;
     const rules = refuseRulesOf(found);

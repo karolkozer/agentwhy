@@ -12,6 +12,7 @@ import { REPORT_WORDS } from './ui/words/report-words.js';
 import { SETTINGS_WORDS } from './ui/words/settings-words.js';
 import { TO_FIX_WORDS } from './ui/words/to-fix-words.js';
 import { GUARD_WORDS } from './ui/words/guard-words.js';
+import { INSTALL_WORDS } from './ui/words/install-words.js';
 export const LANGS = ['en', 'pl', 'de'];
 export const DEFAULT_LANG = 'en';
 export const LANG_NAMES = { en: 'English', pl: 'Polski', de: 'Deutsch' };
@@ -1177,7 +1178,7 @@ const DE = {
  * back to the English table, so a missing translation renders, and only the tables themselves say it is missing.
  */
 export const TABLES = {
-    en: { ...EN, ...APP_WORDS.en, ...CONVERSATIONS_WORDS.en, ...MONTH_WORDS.en, ...REPORT_WORDS.en, ...SETTINGS_WORDS.en, ...TO_FIX_WORDS.en, ...ONBOARDING_WORDS.en, ...EVERYWHERE_WORDS.en, ...PROJECTS_WORDS.en, ...CHAT_WORDS.en, ...ANSWER_WORDS.en, ...GUARD_WORDS.en },
-    pl: { ...PL, ...APP_WORDS.pl, ...CONVERSATIONS_WORDS.pl, ...MONTH_WORDS.pl, ...REPORT_WORDS.pl, ...SETTINGS_WORDS.pl, ...TO_FIX_WORDS.pl, ...ONBOARDING_WORDS.pl, ...EVERYWHERE_WORDS.pl, ...PROJECTS_WORDS.pl, ...CHAT_WORDS.pl, ...ANSWER_WORDS.pl, ...GUARD_WORDS.pl },
-    de: { ...DE, ...APP_WORDS.de, ...CONVERSATIONS_WORDS.de, ...MONTH_WORDS.de, ...REPORT_WORDS.de, ...SETTINGS_WORDS.de, ...TO_FIX_WORDS.de, ...ONBOARDING_WORDS.de, ...EVERYWHERE_WORDS.de, ...PROJECTS_WORDS.de, ...CHAT_WORDS.de, ...ANSWER_WORDS.de, ...GUARD_WORDS.de },
+    en: { ...EN, ...APP_WORDS.en, ...CONVERSATIONS_WORDS.en, ...MONTH_WORDS.en, ...REPORT_WORDS.en, ...SETTINGS_WORDS.en, ...TO_FIX_WORDS.en, ...ONBOARDING_WORDS.en, ...EVERYWHERE_WORDS.en, ...PROJECTS_WORDS.en, ...CHAT_WORDS.en, ...ANSWER_WORDS.en, ...GUARD_WORDS.en, ...INSTALL_WORDS.en },
+    pl: { ...PL, ...APP_WORDS.pl, ...CONVERSATIONS_WORDS.pl, ...MONTH_WORDS.pl, ...REPORT_WORDS.pl, ...SETTINGS_WORDS.pl, ...TO_FIX_WORDS.pl, ...ONBOARDING_WORDS.pl, ...EVERYWHERE_WORDS.pl, ...PROJECTS_WORDS.pl, ...CHAT_WORDS.pl, ...ANSWER_WORDS.pl, ...GUARD_WORDS.pl, ...INSTALL_WORDS.pl },
+    de: { ...DE, ...APP_WORDS.de, ...CONVERSATIONS_WORDS.de, ...MONTH_WORDS.de, ...REPORT_WORDS.de, ...SETTINGS_WORDS.de, ...TO_FIX_WORDS.de, ...ONBOARDING_WORDS.de, ...EVERYWHERE_WORDS.de, ...PROJECTS_WORDS.de, ...CHAT_WORDS.de, ...ANSWER_WORDS.de, ...GUARD_WORDS.de, ...INSTALL_WORDS.de },
 };

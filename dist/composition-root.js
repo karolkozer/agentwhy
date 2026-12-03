@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { join, relative } from 'node:path';
 import { TellLists, tellListPaths } from './report/private-files/tell-lists.js';
 import { projectDirectoryName } from './adapter/claude-code/contract/projects.js';
+import { SETTINGS_FILES } from './adapter/claude-code/contract/settings.js';
 import { ClaudeCodeCallFinder } from './adapter/claude-code/discovery/claude-code-call-finder.js';
 import { ClaudeCodeSessionCatalogue } from './adapter/claude-code/discovery/claude-code-session-catalogue.js';
 import { ClaudeCodeSessionDiscovery } from './adapter/claude-code/discovery/claude-code-session-discovery.js';
@@ -26,6 +27,8 @@ import { ClaudeCodeSessionSource } from './adapter/claude-code/events/claude-cod
 import { ClaudeCodeProbe } from './adapter/claude-code/probe/claude-code-probe.js';
 import { recogniseClaudeCode } from './adapter/claude-code/discovery/claude-code-recognition.js';
 import { pluginPresence } from './adapter/claude-code/settings/plugin-state.js';
+import { codexCopyTrouble } from './adapter/codex/settings/codex-check.js';
+import { claudeCodeCheckGone } from './report/gone-checks.js';
 import { recogniseCodex } from './adapter/codex/discovery/codex-recognition.js';
 import { CodexSessionDiscovery } from './adapter/codex/discovery/codex-session-discovery.js';
 import { CodexSessionIndex } from './adapter/codex/discovery/codex-session-index.js';
@@ -70,6 +73,7 @@ import { codexTurnFormat } from './report/watch/codex-turn-format.js';
 import { DetachedStart } from './report/start/detached-start.js';
 import { FilePageServers } from './infrastructure/file-page-servers.js';
 import { NodeDetachedRun } from './infrastructure/node-detached-run.js';
+import { NodeFetchedRun } from './infrastructure/node-fetched-run.js';
 import { NodeBackgroundRun } from './infrastructure/node-background-run.js';
 import { NodePageProbe } from './infrastructure/node-page-probe.js';
 import { CodexTurnRefusals } from './adapter/codex/hooks/stop-refusals.js';
@@ -81,6 +85,7 @@ import { StartCliCommand } from './cli/commands/start-cli-command.js';
 import { NotifyCliCommand } from './cli/commands/notify-cli-command.js';
 import { WatchCliCommand } from './cli/commands/watch-cli-command.js';
 import { widthFor } from './cli/commands/report-usage.js';
+import { projectRootOf } from './core/project-root.js';
 import { Redactor } from './core/redaction/redactor.js';
 import { SessionFormats } from './core/session-format.js';
 import { SessionReport } from './report/session-report.js';
@@ -99,16 +104,20 @@ import { SessionCheck } from './report/check/session-check.js';
 import { CommandRefusal } from './refuse/command-refusal.js';
 import { KeyMessageCheck } from './message-check/key-message-check.js';
 import { OpenFromChat } from './open-from-chat/open-from-chat.js';
+import { UpdateFromChat } from './open-from-chat/update-from-chat.js';
 import { refusalMemory } from './message-check/refusal-memory.js';
 import { ShellCommandTrial } from './infrastructure/shell-command-trial.js';
 import { SpawnServerTrial } from './infrastructure/spawn-server-trial.js';
 import { CodexCard } from './setup/codex-card.js';
 import { CodexMirror } from './setup/codex-mirror.js';
 import { CopilotMirror } from './setup/copilot-mirror.js';
+import { notAProject } from './setup/not-a-project.js';
 import { GlobalProtect } from './setup/global-protect.js';
 import { Everywhere } from './report/start/onboarding/everywhere.js';
 import { SessionStartNote } from './report/start/onboarding/session-start-note.js';
 import { GlobalSetup } from './setup/global-setup.js';
+import { CopyCleanup, copyHookFiles } from './setup/copy-cleanup.js';
+import { FileCopyUsers } from './infrastructure/file-copy-users.js';
 import { ProjectSetup } from './setup/project-setup.js';
 import { ReportPageRenderer } from './report/render/report-page/report-page-renderer.js';
 import { ConversationsRenderer } from './report/start/conversations/conversations-renderer.js';
@@ -118,6 +127,7 @@ import { ToFixRenderer } from './report/start/to-fix/to-fix-renderer.js';
 import { projectName } from './report/start/app-nav.js';
 import { welcomeIn } from './report/start/onboarding/welcome-decision.js';
 import { SessionStart } from './report/start/session-start.js';
+import { projectCommandsIn } from './report/start/project-commands.js';
 import { ReportShelf } from './report/start/report-shelf.js';
 import { NoticeWordsRenderer } from './report/watch/render/notice-words.js';
 import { NoticeSettings } from './report/watch/notice-settings.js';
@@ -151,6 +161,7 @@ import { FileRemovedProjects } from './infrastructure/file-removed-projects.js';
 import { OnboardingRenderer } from './report/start/onboarding/onboarding-renderer.js';
 import { NodeFileSystem } from './infrastructure/node-file-system.js';
 import { realDirectory } from './infrastructure/real-directory.js';
+import { NodeAgentwhyCopier } from './infrastructure/node-agentwhy-copier.js';
 import { NodeAgentwhyInvocation } from './infrastructure/node-agentwhy-invocation.js';
 import { NodeLocalServer } from './infrastructure/node-local-server.js';
 import { NodeTextInput } from './infrastructure/node-text-input.js';
@@ -181,6 +192,10 @@ export function processServer() {
 export function processReports() {
     return new ReportShelf();
 }
+/** The disk a run's own folder is looked at on, before any composition root is built for it: `start --project` (UF3). */
+export function processDirectories() {
+    return new NodeFileSystem();
+}
 export function createCommandRouter(environment) {
     const files = new NodeFileSystem();
     // CT1, CT6: one walk of a project a run, its lines hashed with this run's salt and kept nowhere.
@@ -189,7 +204,25 @@ export function createCommandRouter(environment) {
     // run started there. Every other use keeps `home` as the shell gave it.
     const realHome = realDirectory(environment.home);
     // J1-J3: how this agentwhy runs, for every hook written in this run and for the command `watch` offers.
-    const invocation = new NodeAgentwhyInvocation({ script: environment.script, path: environment.path, platform: environment.platform });
+    // WR4: a hook in a file of the person's own runs a copy of agentwhy kept in the home folder, placed by the Node running
+    // this, for the package it runs from; asked by `forWriting` alone, never by `find`.
+    const node = environment.node;
+    // WR11: the projects whose own settings run a copy, recorded by every setup that writes one.
+    const copyUsers = new FileCopyUsers(join(environment.home, '.agentwhy', 'copy-users.jsonl'));
+    const invocation = new NodeAgentwhyInvocation({
+        script: environment.script,
+        path: environment.path,
+        platform: environment.platform,
+        // The home folder or a disk's root is no project (`notAProject`): no Node under it is a project's own.
+        workingDirectory: notAProject(environment.workingDirectory, environment.home, realHome) === undefined ? environment.workingDirectory : undefined,
+        ...(node === undefined ? {} : {
+            copier: (packageRoot) => new NodeAgentwhyCopier({
+                packageRoot, execPath: node, home: environment.home, platform: environment.platform, user: environment.user,
+                // WR3 as amended: a copy placed for a trial is taken back only where none of these names it.
+                hookFiles: (project) => copyHookFiles(environment.home, project === undefined ? [] : [project]),
+            }),
+        }),
+    });
     // `check` lists Claude Code's sessions alone: the Codex and Copilot specifications cover `doctor`, `report` and the pages
     // `start` serves, and nothing else (`.ai/plans/2026-09-29-what-codex-wrote.md` step 8's audit, and Copilot's CP23).
     // `watch` and every hook read Claude Code alone too, by their own source - Codex's Stop hook its own.
@@ -217,19 +250,24 @@ export function createCommandRouter(environment) {
     const codexTrial = environment.variables === undefined
         ? {}
         : { trial: new ShellCommandTrial({ platform: environment.platform, ...(environment.shell === undefined ? {} : { shell: environment.shell }), environment: environment.variables }) };
-    const codexMirrorShared = { ...codexTrial, trialFolder: environment.temporaryDirectory, home: environment.home, codexOnThisComputer: codexHere, platform: environment.platform };
+    // `2026-11-25-what-a-hook-runs.md` WR10: a copy Codex's check or key swap runs is looked for, so a gone one is rewritten.
+    const codexMirrorShared = { ...codexTrial, trialFolder: environment.temporaryDirectory, home: environment.home, codexOnThisComputer: codexHere, platform: environment.platform, directories: files };
     // CCX1: round the check's setup, with the same files, chooser and folder to try a command in.
     const withCodexCard = (setup, chooser, interactive) => new CodexCard({
-        setup, files, chooser, interactive, invocation, home: environment.home, codexOnThisComputer: codexHere, trialFolder: environment.temporaryDirectory,
+        setup, files, directories: files, chooser, interactive, invocation, home: environment.home, codexOnThisComputer: codexHere, trialFolder: environment.temporaryDirectory,
         ...('trial' in codexTrial ? { serverTrial: new SpawnServerTrial(environment.variables ?? {}) } : {}),
     });
     // `copilot-blocks-too` CB9, CBD9: Copilot's check runs this agentwhy by its absolute paths - the Node running it and its
     // own script - never a name looked up on the `PATH` Copilot hands a hook (CB19), and is tried as Codex's is first.
     const copilotMirrorShared = {
         ...codexTrial,
+        // WR10: a copy Copilot's check runs is looked for, so a gone one is rewritten from Copilot's window.
+        directories: files,
         trialFolder: environment.temporaryDirectory,
         home: environment.home,
         copilotOnThisComputer: () => copilotOnThisComputer(files, environment.home),
+        // WR4: a copy kept in the home folder where one is placed, by its whole paths; else this agentwhy's own.
+        invocation,
         ...(environment.node === undefined || environment.script === undefined ? {} : { ownInvocation: `${shellWord(environment.node)} ${shellWord(environment.script)}` }),
     };
     const formats = new SessionFormats([
@@ -277,7 +315,7 @@ export function createCommandRouter(environment) {
      * and the onboarding's computer-wide path build it alike; only who can be asked differs.
      */
     const globalProtect = (chooser, interactive) => {
-        const global = new GlobalSetup({ files, chooser, interactive, home: environment.home, invocation, platform: environment.platform });
+        const global = new GlobalSetup({ files, directories: files, chooser, interactive, home: environment.home, invocation, platform: environment.platform });
         return new GlobalProtect({
             global,
             // Its rules to follow are the global file's, and it has no project to move entries out of: from the home folder
@@ -300,6 +338,21 @@ export function createCommandRouter(environment) {
     // One way of reading a report, drawn by the renderer each command chooses: the terminal's for `report`, the chat's for
     // `why` (`2026-11-20-ask-your-ai-why.md` AY1), so the two read the same and only say it differently.
     // A report reads its rules from a folder: the working one, or - for `why` - the project a conversation is kept under.
+    /**
+     * `2026-11-25-what-a-hook-runs.md` WR10: why the check that would keep a file from this AI does not run as agentwhy set it up, with
+     * nothing of agentwhy's checking beside it - `gone`, it runs a copy of agentwhy that is gone; for Codex `unvouched` too, a copy
+     * on a Node this run would not write. The plugin's copy, on in the project, checks in its place. Read for a page, and for the
+     * key a page is kept under.
+     */
+    const checkGone = async (provider, folder) => {
+        if (provider === 'codex')
+            return codexCopyTrouble(files, environment.home, { directories: files, node: await invocation.copyNode() });
+        if (provider !== 'claude-code')
+            return undefined;
+        if ((await pluginPresence(files, environment.home, environment.platform, folder)) === 'on')
+            return undefined;
+        return (await claudeCodeCheckGone(files, files, environment.home, folder)) ? 'gone' : undefined;
+    };
     const sessionReport = (createRenderer, workingDirectory = environment.workingDirectory) => new SessionReport({
         home: environment.home,
         reader: new FormatSelectingReader({
@@ -326,7 +379,9 @@ export function createCommandRouter(environment) {
         // A record's time on the page is this machine's, as the days on Conversations are (the report page spec M4).
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         // CB10: a Copilot conversation's page promises a block only where agentwhy's check in Copilot runs.
-        copilotCheck: () => copilotCheckState(files, files, environment.home),
+        // Fix round 1: a copy it runs, only on this run's Node.
+        copilotCheck: async () => copilotCheckState(files, files, environment.home, await invocation.copyNode()),
+        checkGone,
         catalogue,
         workingDirectory,
         browser,
@@ -415,6 +470,9 @@ export function createCommandRouter(environment) {
         setup: withCodexCard(new CodexMirror({
             setup: new ProjectSetup({
                 files,
+                // `2026-11-25-what-a-hook-runs.md` WR10: a copy that is gone is never repeated, and an update puts its hooks back.
+                directories: files,
+                copyUsers,
                 chooser: unaskable('a choice'),
                 hookChooser: unaskable('a list'),
                 asker: unaskable('a question'),
@@ -503,12 +561,15 @@ export function createCommandRouter(environment) {
             protect: pageProtect,
             codexOnThisComputer: codexHere,
             invoke: () => invocation.find(),
+            // `2026-11-25-what-a-hook-runs.md` WR10: Codex's check that runs a copy is `on` only with this run's Node.
+            copyNode: () => invocation.copyNode(),
             // AP9: agentwhy's Claude Code plugin, read for the computer's Alerts and the onboarding's computer step.
             plugin: () => pluginPresence(files, environment.home, environment.platform),
             // GD23: alerts in every project, from the computer's Alerts; its window is the consent.
-            alerts: { on: () => pageProtect.alertsOn(), set: (on) => pageProtect.alerts(on, { yes: true }) },
+            // WR10: the switch reads whether the alerts run, their copy there; Uninstall takes out what is written.
+            alerts: { on: () => pageProtect.alertsOn(), written: () => pageProtect.alertsWritten(), set: (on) => pageProtect.alerts(on, { yes: true }) },
             // RW14: the computer's check of shell commands, taken out by the computer's Uninstall with the rest.
-            check: { on: () => pageProtect.refuseOn(), set: (on) => pageProtect.refuse(on, { yes: true }) },
+            check: { on: () => pageProtect.refuseOn(), written: () => pageProtect.refuseWritten(), set: (on) => pageProtect.refuse(on, { yes: true }) },
         }),
         titles,
         projects,
@@ -535,6 +596,14 @@ export function createCommandRouter(environment) {
         // RMD1: the same setup, built for another listed project - for taking agentwhy out of it, and (GD32) for a row's
         // Block or Track on the computer's page, written into the project its file is in.
         setupIn: setupFor,
+        // WR11: after an uninstall, the copies kept in the home folder that no hook of a known project, the computer, Codex or
+        // Copilot runs are taken away. Where there is no Node, no copy was ever placed.
+        ...(node === undefined ? {} : {
+            copiesNotRun: (project) => new CopyCleanup({
+                copier: new NodeAgentwhyCopier({ packageRoot: undefined, execPath: node, home: environment.home, platform: environment.platform, user: environment.user }),
+                files, home: environment.home, users: copyUsers, ...(leaveAlone === undefined ? {} : { leaveAlone }),
+            }).run(project),
+        }),
         // GD32: and that project's told lists, for a row's Track on the computer's page - beside its settings, as its own run's.
         tellListsIn: (folder) => new TellLists({ files, writer: files, paths: tellListPaths(environment.home, folder), home: environment.home }),
         removedProjects,
@@ -546,6 +615,11 @@ export function createCommandRouter(environment) {
         vsCodeChats: async (folder) => (await vsCodeChats.list(folder)).unread,
         // AP9, AP12: agentwhy's Claude Code plugin, read for each project's Settings and its Uninstall.
         plugin: (project) => pluginPresence(files, environment.home, environment.platform, project),
+        // `2026-11-25-what-a-hook-runs.md` WR10: a report is kept only with the state of its AI's check it was drawn with.
+        checkGone,
+        // a-cloned-repos-hooks CRD4 a: what the project's own files make Claude Code run that is not agentwhy's, a salt per read;
+        // the home folder, so a copy of agentwhy is agentwhy's only where it is this person's own (WR7a).
+        projectCommands: (folder, invoke) => projectCommandsIn(files, folder, new Redactor(randomUUID(), projectRootOf([folder])), invoke, environment.home),
         // R26a: the panel that says what a person is told, writing the one file outside every project.
         notices,
         printer: new StreamPrinter(environment.output),
@@ -569,12 +643,27 @@ export function createCommandRouter(environment) {
         marks,
         workingDirectory: environment.workingDirectory,
         now: environment.now,
+        // `2026-11-25-what-a-hook-runs.md` WR10: a check whose copy of agentwhy is gone is said first.
+        directories: files,
     });
     // What both hooks share - Claude Code's `watch` and Codex's Stop (`codex-says-it-too` CX1): the redactor, the words,
     // the store, the person's choices and how agentwhy runs. What differs is handed to each below.
     const alertStore = new FileAlertStore(environment.temporaryDirectory, environment.user);
+    const chatClock = () => Date.now();
+    const fetchedRun = environment.systemHome === undefined || environment.node === undefined
+        ? { latest: async () => undefined }
+        : new NodeFetchedRun({
+            execPath: environment.node,
+            systemHome: environment.systemHome,
+            platform: environment.platform,
+            variables: environment.variables,
+            temporary: environment.temporaryDirectory,
+            user: environment.user,
+        });
     const watching = {
         files,
+        // `2026-11-25-what-a-hook-runs.md` WR10: a copy a hook runs is looked for before any copy steps aside for it.
+        directories: files,
         tell,
         // Its own salt, as every report has: nothing it redacts means anything outside this one run.
         createRedactor: (projectRoot) => new Redactor(randomUUID(), projectRoot, false),
@@ -605,7 +694,12 @@ export function createCommandRouter(environment) {
             memory: refusalMemory(alertStore),
         }),
         // `2026-11-24-open-agentwhy-from-the-chat.md` RO4: the same hooks open agentwhy's page for a person who asked.
-        opens: new OpenFromChat({ run: new NodeDetachedRun(environment.node ?? 'node', environment.script, environment.temporaryDirectory) }),
+        opens: new OpenFromChat({ run: new NodeDetachedRun(environment.node ?? 'node', environment.script, environment.variables, environment.temporaryDirectory) }),
+        // `2026-11-25-update-agentwhy-from-the-chat.md` UF2, UF3: and fetch the newest for a person who wrote *update agentwhy*. Without
+        // the system's home or this Node's path nothing is fetched, which the AI is told as a failure to fetch (UFD5, UFD8).
+        updates: new UpdateFromChat({ fetch: fetchedRun, clock: chatClock }),
+        // UFD6: the 15 s of that fetch are counted from the phrase matched.
+        clock: chatClock,
     };
     const codexWatch = new SubagentWatch({
         ...watching,
@@ -632,9 +726,11 @@ export function createCommandRouter(environment) {
         // PF7: a running server is reused only where its record names this agentwhy's version.
         version: () => invocation.version(),
         probe: new NodePageProbe(),
-        background: new NodeBackgroundRun(environment.node ?? 'node', environment.script),
+        background: new NodeBackgroundRun(environment.node ?? 'node', environment.script, environment.variables),
         browser,
         project: thisProject,
+        // UF3: the folder this run is for - the one `--project` named, where it was given - which the server is told.
+        folder: environment.workingDirectory,
         files: start,
         sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
         clock: () => Date.now(),
@@ -651,6 +747,8 @@ export function createCommandRouter(environment) {
                 now: () => Date.now(),
             })).opens,
         },
+        // UF3: `--update-asked` reads what the opened page offers about updating from the model that page's notice is drawn from.
+        updateAsked: (setupOpens) => start.updateFound(setupOpens),
     });
     const callFinder = new ClaudeCodeCallFinder({ catalogue: claudeCatalogue, transcripts: files, sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) });
     const start_ = new StartCliCommand({ start, detached, now: environment.now });
@@ -678,6 +776,9 @@ export function createCommandRouter(environment) {
         setup: withCodexCard(new CodexMirror({
             setup: new ProjectSetup({
                 files,
+                // WR10, as above.
+                directories: files,
+                copyUsers,
                 chooser: setupChooser,
                 hookChooser: new ClackMultiChooser(environment.input, environment.output, setupBanner),
                 asker: new ClackAsker(environment.input, environment.output, setupBanner),
@@ -758,7 +859,7 @@ export function createCommandRouter(environment) {
                     keyOf: projectDirectoryName,
                     version: () => invocation.version(),
                     source: new NodeAnswerSource(),
-                    run: new NodeDetachedRun(environment.node ?? 'node', environment.script, environment.temporaryDirectory),
+                    run: new NodeDetachedRun(environment.node ?? 'node', environment.script, environment.variables, environment.temporaryDirectory),
                     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
                     elapsed: () => performance.now(),
                     project: environment.workingDirectory,

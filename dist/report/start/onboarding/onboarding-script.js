@@ -1,6 +1,7 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
 import { COMPUTER_SWITCH, EVERYWHERE_STEP } from './everywhere-address.js';
+import { COME_BACK_JS } from './done.js';
 import { EV_CONFIRM } from './everywhere-screens.js';
 import { INTRO_MS } from './intro.js';
 import { PICK_GROUP } from './project-step.js';
@@ -446,6 +447,7 @@ ${WORKING_JS}  const root = document.querySelector('[data-ob]');
     root.querySelectorAll('[data-ob-ev-line="tell"]').forEach((line) => { line.hidden = tracked === 0; });
     root.querySelectorAll('[data-ob-ev-line="alerts"]').forEach((line) => { line.hidden = !wrote('alerts'); });
     root.querySelectorAll('[data-ob-ev-codex]').forEach((part) => { part.hidden = (part.dataset.obEvCodex === 'on') !== (answer.codex === 'on'); });
+    // UF9, UFD10: no update agentwhy on the computer's Done - its page draws no update line either.
     comeBack('everywhere-done', answer.openFromChat);
     const off = root.querySelector('[data-ob-ev-codex-off]');
     if (off) off.hidden = answer.codex !== 'off';
@@ -528,12 +530,9 @@ ${WORKING_JS}  const root = document.querySelector('[data-ob]');
       });
   };
 
-  // RO9: the way back that works now - the phrase to the AIs that answer it, else the terminal alone.
-  const comeBack = (screen, here) => {
-    const kind = here && here.claudeCode ? (here.codex ? 'both' : 'claude') : here && here.codex ? 'codex' : 'none';
-    root.querySelectorAll('[data-ob-screen="' + screen + '"] [data-ob-back]').forEach((line) => { line.hidden = line.dataset.obBack !== kind; });
-  };
-
+  // RO9: the way back that works now - the phrase to the AIs that answer it, else the terminal alone; UF9: with update agentwhy
+  // in the same sentence where the same AIs answer it.
+${COME_BACK_JS}
   // W17-W20, W26: Done, from the answer. Alerts count as on only where the hook runs now.
   const done = (answer) => {
     const results = answer.results || [];
@@ -568,7 +567,7 @@ ${WORKING_JS}  const root = document.querySelector('[data-ob]');
         slot.prepend(name, ' · ');
       }
     });
-    comeBack('done', answer.openFromChat);
+    comeBack('done', answer.openFromChat, answer.updateFromChat);
     // W20a: the line for Codex that Finish's answer names, where it names one.
     root.querySelectorAll('[data-ob-codex]').forEach((part) => { part.hidden = part.dataset.obCodex !== answer.codex; });
     const unrecorded = root.querySelector('[data-ob-unrecorded]');

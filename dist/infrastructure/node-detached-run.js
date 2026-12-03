@@ -1,67 +1,32 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
-import { spawn } from 'node:child_process';
-import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { withoutNodeOptions } from './child-environment.js';
+import { runApart } from './run-apart.js';
 /**
  * agentwhy run again as a process of its own, whose output is read while it lasts
- * (`2026-11-24-open-agentwhy-from-the-chat.md` RO6). What it prints goes to a file only its owner can read - the address
- * holds the page's token - and not to a pipe, which would break under a run that outlives its starter. The file is taken
- * away when the waiting is over; a run still going keeps printing into a file nobody can open again.
+ * (`2026-11-24-open-agentwhy-from-the-chat.md` RO6), by `runApart`: its output in a file only its owner can read, taken away
+ * when the waiting is over.
  */
 export class NodeDetachedRun {
     #node;
     #script;
+    #environment;
     #temporary;
-    constructor(node, script, temporary = tmpdir()) {
+    /**
+     * `variables`: this process's environment, handed on without `NODE_OPTIONS` (`2026-11-25-what-a-hook-runs.md` WR13); `undefined`
+     * where none was given, and then nothing is started, as the Codex trial starts nothing - never a child with an empty environment.
+     */
+    constructor(node, script, variables, temporary = tmpdir()) {
         this.#node = node;
         this.#script = script;
+        this.#environment = variables === undefined ? undefined : withoutNodeOptions(variables);
         this.#temporary = temporary;
     }
     async run(args, folder, waitMs) {
-        if (this.#script === undefined)
+        const environment = this.#environment;
+        if (this.#script === undefined || environment === undefined)
             return undefined;
-        // `mkdtemp` makes a folder its owner alone can open.
-        const place = await mkdtemp(join(this.#temporary, 'agentwhy-run-')).catch(() => undefined);
-        if (place === undefined)
-            return undefined;
-        const path = join(place, 'output');
-        try {
-            const output = await open(path, 'wx', 0o600);
-            let ended;
-            try {
-                const child = spawn(this.#node, [this.#script, ...args], { cwd: folder, detached: true, stdio: ['ignore', output.fd, 'ignore'] });
-                ended = await exitWithin(child, waitMs);
-            }
-            finally {
-                await output.close();
-            }
-            return ended === undefined ? { ended: false } : { ended: true, exitCode: ended, output: await readFile(path, 'utf8') };
-        }
-        catch {
-            return undefined;
-        }
-        finally {
-            // Windows keeps a file another process has open: left in the system's temporary folder then.
-            await rm(place, { recursive: true, force: true }).catch(() => undefined);
-        }
+        return runApart(this.#node, [this.#script, ...args], folder, environment, waitMs, this.#temporary);
     }
-}
-/** The exit code, or `undefined` where it is still going after `waitMs`. Rejects where it could not be started. */
-function exitWithin(child, waitMs) {
-    return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => settle(undefined), waitMs);
-        function settle(code) {
-            clearTimeout(timer);
-            child.unref();
-            resolve(code);
-        }
-        child.once('error', (error) => {
-            clearTimeout(timer);
-            reject(error);
-        });
-        // Ended by a signal, it has no code of its own: a failure all the same.
-        child.once('exit', (code) => settle(code ?? 1));
-    });
 }

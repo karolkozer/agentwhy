@@ -5,6 +5,7 @@ import { avatar } from '../ui/avatar.js';
 import { pill } from '../ui/button.js';
 import { opener } from '../ui/popup.js';
 import { modelChips } from './model-chips.js';
+import { installSentence, namedSentence, scriptNote, stepPlaces } from './install-lines.js';
 import { MCP_ICON, mcpBadge, toolAbout } from './tool-window.js';
 import { stoppedFor, triesAfterStops } from './tries.js';
 import { agentTone, fileTone, foldFileOf, foldKey, foldSentence, guardStepsOf, labelOf, readsPrivate, stepTone, strongest, strongestFile, TAG_KEY, TONE_RANK, toneOf } from './step-looks.js';
@@ -158,7 +159,7 @@ export function stepByStepPanel(report, context) {
     const main = report.graph.main.index;
     const given = new Set(runs.flatMap((agent) => agent.runs.flatMap((run) => run.steps.flatMap((step) => step.gave?.agentIndex === undefined ? [] : [step.gave.agentIndex]))));
     const unplaced = runs.filter((agent) => agent.agentIndex !== main && !given.has(agent.agentIndex));
-    const draw = new Drawing(byAgent, ordinals, models, main, context, guardStepsOf(report));
+    const draw = new Drawing(byAgent, ordinals, models, main, context, guardStepsOf(report), report);
     const mainModels = models.get(main) ?? [];
     const mainRuns = byAgent.get(main);
     const body = mainRuns === undefined
@@ -228,6 +229,9 @@ class Drawing {
     #context;
     /** Which steps changed a guard file: said on their own rows, never folded among those that did nothing. */
     #guard;
+    /** IA4: the report's installs after a page, and where each step stands, for the lines of a step that installed or named one. */
+    #installs;
+    #installContext;
     /** TA2, TA3: each step's line about a file its AI was stopped over, gathered per AI as its timeline is drawn. */
     #tries = new Map();
     /** SG1: your AI's own steps as the map draws them, in order. */
@@ -236,8 +240,10 @@ class Drawing {
     #firstMarked = false;
     /** SG7: your AI's model is said once, in the head of its first card. */
     #modelShown = false;
-    constructor(byAgent, ordinals, models, main, context, guard) {
+    constructor(byAgent, ordinals, models, main, context, guard, report) {
         this.#guard = guard;
+        this.#installs = report;
+        this.#installContext = { report, places: stepPlaces(report) };
         this.#byAgent = byAgent;
         this.#ordinals = ordinals;
         this.#models = models;
@@ -412,9 +418,18 @@ class Drawing {
             this.#chips(step) +
             (seen?.seenAt === undefined ? '' : '<div class="stp-seen">' + inLanguages((t) => t('sb.seen', { n: place - (seen.seenAt ?? 0) })) + '</div>') +
             (tried === undefined ? '' : '<div class="stp-again">' + inLanguages((t) => tryLine(tried, t, this.#context.names)) + '</div>') +
+            this.#installLines(step) +
             (windowed === undefined ? '' : '<div class="stp-act">' + this.#open(windowed.path) + '</div>') +
             (about === undefined ? '' : toolAbout(this.#context.toolNoteOf?.(step.did, step.mcp), about)) +
             '</div>' + pillOf(step, tone) + '</div>';
+    }
+    /** IA4-IA6: under a step that installed a package a page named, what it did and what npm said; under the web step, what it named. */
+    #installLines(step) {
+        const all = this.#installs.installs ?? [];
+        const own = (step.installs ?? []).flatMap((at) => (all[at] === undefined ? [] : [all[at]]));
+        const named = (step.named ?? []).flatMap((at) => (all[at] === undefined ? [] : [all[at]]));
+        return own.map((install) => '<div class="stp-install" data-install="1">' + inLanguages((t) => installSentence(install, this.#installContext, t)) + scriptNote(install) + '</div>').join('') +
+            (named.length === 0 ? '' : '<div class="stp-install" data-install="named">' + inLanguages((t) => namedSentence(named, t)) + '</div>');
     }
     #open(path) {
         const id = this.#context.windowOf(path);

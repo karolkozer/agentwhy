@@ -49,7 +49,7 @@ export class Everywhere {
     }
     async #whereItWorks() {
         const { files, home, invoke } = this.#dependencies;
-        return { files, home, invoke: (await invoke?.()) ?? '', plugin: false };
+        return { files, home, invoke: (await invoke?.()) ?? '', plugin: false, copies: await this.#copies() };
     }
     async #protect(choices) {
         if (choices.uninstall === true)
@@ -96,9 +96,14 @@ export class Everywhere {
         if (choices.alerts !== undefined)
             results.push(await this.#alerts(choices.alerts));
         const codex = choices.block.length > 0 && (await this.#dependencies.codexOnThisComputer())
-            ? ((await codexCheckState(this.#dependencies.files, this.#dependencies.home)) === 'on' ? 'on' : 'off')
+            ? ((await codexCheckState(this.#dependencies.files, this.#dependencies.home, await this.#copies())) === 'on' ? 'on' : 'off')
             : undefined;
         return { outcome: 'finished', results, ...(codex === undefined ? {} : { codex }) };
+    }
+    /** WR10: what Codex's check that runs a copy is held to; a run that does not know its Node vouches for no copy. */
+    async #copies() {
+        const node = this.#dependencies.copyNode;
+        return { directories: this.#dependencies.files, node: node === undefined ? undefined : await node() };
     }
     #plugin() {
         return this.#dependencies.plugin?.() ?? Promise.resolve('none');
@@ -119,7 +124,7 @@ export class Everywhere {
      * before its setup was recorded, which a run records silently, as N6 records a project (GD26).
      */
     async setUp() {
-        const [pairs, lists, alerts] = await Promise.all([this.#ownPairs(), this.#dependencies.tellLists.read(), this.#dependencies.alerts?.on()]);
+        const [pairs, lists, alerts] = await Promise.all([this.#ownPairs(), this.#dependencies.tellLists.read(), written(this.#dependencies.alerts)]);
         return (pairs !== 'unreadable' && pairs.length > 0) || (lists.computer !== 'unreadable' && lists.computer.length > 0) || alerts === true;
     }
     /**
@@ -142,13 +147,13 @@ export class Everywhere {
         else if (told.length > 0)
             results.push({ change: 'untell', written: await this.#dependencies.tellLists.change('computer', [], told) });
         const alerts = this.#dependencies.alerts;
-        if (alerts !== undefined && (await alerts.on()) !== false) {
+        if (alerts !== undefined && (await written(alerts)) !== false) {
             const answer = await alerts.set(false);
             results.push({ change: 'alerts', written: answer.outcome === 'written' || answer.outcome === 'unchanged' });
         }
         // RW14: and the computer's check of shell commands, which this setup wrote - every project's own check stays.
         const check = this.#dependencies.check;
-        if (check !== undefined && (await check.on()) !== false) {
+        if (check !== undefined && (await written(check)) !== false) {
             const answer = await check.set(false);
             results.push({ change: 'check', written: answer.outcome === 'written' || answer.outcome === 'unchanged' });
         }
@@ -221,4 +226,8 @@ function refusal(choices, blocked) {
     if (already !== undefined)
         return `"${already}" is blocked on this computer already.`;
     return undefined;
+}
+/** Whether the file holds one of the computer's hooks, whatever it runs: Uninstall takes out a hook whose copy is gone too. */
+function written(hook) {
+    return hook === undefined ? undefined : (hook.written?.() ?? hook.on());
 }

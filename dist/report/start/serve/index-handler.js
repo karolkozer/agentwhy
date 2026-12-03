@@ -203,7 +203,16 @@ export function indexHandler(dependencies) {
                 return reply(422, answer.message);
             // Handled, whatever each change answered: the page names the ones that failed (W20), and every page is read again -
             // after the answer (`the-page-first` PR7): Done needs what was written, and on This computer the reading took minutes.
-            return { status: 200, type: JSON_TYPE, body: JSON.stringify({ ok: true, results: answer.results, recorded: answer.recorded, ...(answer.codex === undefined ? {} : { codex: answer.codex }) }), after: readAgain(dependencies) };
+            // RO9, UF9: where each phrase is answered now, for Done's way back.
+            return {
+                status: 200, type: JSON_TYPE,
+                body: JSON.stringify({
+                    ok: true, results: answer.results, recorded: answer.recorded, ...(answer.codex === undefined ? {} : { codex: answer.codex }),
+                    ...(answer.openFromChat === undefined ? {} : { openFromChat: answer.openFromChat }),
+                    ...(answer.updateFromChat === undefined ? {} : { updateFromChat: answer.updateFromChat }),
+                }),
+                after: readAgain(dependencies),
+            };
         }
         // GD21: one of two words, and nothing else; the pages are drawn again with it, by the view.
         if (rest === 'api/view') {
@@ -239,7 +248,12 @@ export function indexHandler(dependencies) {
                 return reply(answer.outcome === 'refused' ? 422 : 500, answer.output.trim());
             }
             await dependencies.rerender();
-            return { status: 200, type: JSON_TYPE, body: JSON.stringify({ ok: true, message: answer.output.trim(), ...(answer.left === undefined ? {} : { left: answer.left }) }) };
+            // WR9: a change that wrote nothing is said as such, so a page never draws it as done.
+            return {
+                status: 200,
+                type: JSON_TYPE,
+                body: JSON.stringify({ ok: true, message: answer.output.trim(), ...(answer.left === undefined ? {} : { left: answer.left }), ...(answer.outcome === 'unchanged' ? { unchanged: true } : {}) }),
+            };
         }
         if (typeof fields.path !== 'string' || fields.path === '')
             return reply(400, 'A path is required.');

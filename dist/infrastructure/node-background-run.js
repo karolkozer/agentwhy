@@ -1,6 +1,7 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
 import { spawn } from 'node:child_process';
+import { withoutNodeOptions } from './child-environment.js';
 /**
  * agentwhy started again as a process of its own (`2026-10-02-a-page-not-a-file.md` PF3): detached, its streams closed,
  * not waited for - so the command that started it returns at once, and the page server it runs outlives it. Measured on
@@ -10,21 +11,28 @@ import { spawn } from 'node:child_process';
 export class NodeBackgroundRun {
     #node;
     #script;
+    #environment;
     /**
      * The processes this started that have ended, as Node says when it reaps one: an ended child's id may be given to
      * another process, so asking the system by id would not tell them apart.
      */
     #ended = new Set();
-    constructor(node, script) {
+    /**
+     * `variables`: this process's environment, handed on without `NODE_OPTIONS` (`2026-11-25-what-a-hook-runs.md` WR13); `undefined`
+     * where none was given, and then nothing is started, as the Codex trial starts nothing - never a child with an empty environment.
+     */
+    constructor(node, script, variables) {
         this.#node = node;
         this.#script = script;
+        this.#environment = variables === undefined ? undefined : withoutNodeOptions(variables);
     }
     start(args) {
-        if (this.#script === undefined)
+        const environment = this.#environment;
+        if (this.#script === undefined || environment === undefined)
             return Promise.resolve(undefined);
         return new Promise((resolve) => {
             try {
-                const child = spawn(this.#node, [this.#script, ...args], { detached: true, stdio: 'ignore' });
+                const child = spawn(this.#node, [this.#script, ...args], { detached: true, stdio: 'ignore', env: environment });
                 child.once('error', () => resolve(undefined));
                 child.once('spawn', () => {
                     const { pid } = child;

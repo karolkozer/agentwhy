@@ -15,6 +15,7 @@ import { withSlashes } from '../core/drive-path.js';
 import { firstSentence } from '../shared/sentence.js';
 import { NAMES_PER_FILE, toolKey } from './report-model.js';
 import { guardChangesOf, weakensProtection } from './guard-changes.js';
+import { installsOf, markInstalls } from './installs.js';
 import { gapReasons, silentTrait } from './gap-reasons.js';
 import { refusedByOthers } from './refusals.js';
 import { valuesRead } from './flow-reads.js';
@@ -137,6 +138,8 @@ export function buildReport(model, policy, redactor, view = FULL_VIEW) {
     const filesRead = readPaths.filter((path) => handed.has(path)).length;
     const printed = readPaths.filter((path) => !handed.has(path)).length;
     const guard = guardChangesView(model, redactor, view.home);
+    // IA4-IA7: before the runs, so each linked step can carry the indexes of its installs.
+    const installs = installsOf(model, redactor, view);
     const guardWeakened = (guard.guardChanges ?? []).filter(weakensProtection).length;
     const tally = {
         ...tallyOf(accesses, returns, uses, seen, fileKeyOf(model)),
@@ -183,13 +186,14 @@ export function buildReport(model, policy, redactor, view = FULL_VIEW) {
         ...everydayFilesOf(model, accesses, policy, redactor, view, view.home),
         fileSteps: fileStepsOf(model, accesses, graph, policy, redactor, view.home, view.absent),
         ...guard,
-        runs: runsOf(model, accesses, graph, policy, wordsBefore, redactor, {
+        ...(installs.length === 0 ? {} : { installs }),
+        runs: markInstalls(runsOf(model, accesses, graph, policy, wordsBefore, redactor, {
             wrote: (before) => wroteBefore(before, model, traced, redactor, view),
             did: didOfEvent,
             programs: programsOf,
             evidence: (event) => redactor.term(describeEvidence(event.evidence, model, view)),
             at: (event) => atOf(event.evidence, view),
-        }, where),
+        }, where), installs),
         ...toolNotesOf(model, redactor, view),
         missing: gaps.map((gap) => redactor.term(missingWords(gap))),
         gaps,

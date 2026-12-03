@@ -206,14 +206,14 @@ function reportRunning(records, results) {
  * gap. Found by a review: any word holding agentwhy passed, so another script's missing result was dropped too. Words
  * are split where a shell splits them, on a space or a tab: a line break passed for one, and so did a second command.
  */
-const AGENTWHY_REPORT = new RegExp(`^[ \\t]*(?:${PLAIN_INVOCATION_SOURCE})${WORD_BREAK}report(?:${WORD_BREAK}[\\w@%+=:,./~-]+)*[ \\t]*$`);
+const AGENTWHY_REPORT = new RegExp(`^[ \\t]*(?:${PLAIN_INVOCATION_SOURCE})${WORD_BREAK}report(?:${WORD_BREAK}[\\w@%+=:,./~-]+)*[ \\t]*$`, 'u');
 /**
  * `agentwhy start` opening one session's report, with flags and plain values only, as `AGENTWHY_REPORT` reads `report`:
  * the command the agent is now asked to run (`2026-10-02-said-where-the-person-is.md` SW10), so the report opened from
  * the chat shows no gap where it reads the call that opened it. Only with `--session`: `start` alone opens no report of
  * this session, and is a call like any other.
  */
-const OPENS_ONE_SESSION = new RegExp(`^[ \\t]*(?:${PLAIN_INVOCATION_SOURCE})${WORD_BREAK}start(?:${WORD_BREAK}[\\w@%+=:,./~-]+)*${WORD_BREAK}--session(?:${WORD_BREAK}[\\w@%+=:,./~-]+)+[ \\t]*$`);
+const OPENS_ONE_SESSION = new RegExp(`^[ \\t]*(?:${PLAIN_INVOCATION_SOURCE})${WORD_BREAK}start(?:${WORD_BREAK}[\\w@%+=:,./~-]+)*${WORD_BREAK}--session(?:${WORD_BREAK}[\\w@%+=:,./~-]+)+[ \\t]*$`, 'u');
 /**
  * Retries are separate calls with separate ids (§4.3 rule 7), so two results for one id is not a retry - it is
  * an ambiguity, and picking one of them would hand the event a confident outcome it has not earned. They are
@@ -273,6 +273,8 @@ function toEvent(call, results, sessionGaps) {
         toolKnown: call.toolKnown,
         ...(call.mcp === undefined ? {} : { mcp: call.mcp }),
         ...(call.description === undefined ? {} : { description: call.description }),
+        ...(call.web === undefined ? {} : { web: call.web }),
+        ...(call.background === true ? { background: true } : {}),
         ...(call.printsMatches === true ? { printsMatches: true } : {}),
         ...(call.written === undefined ? {} : { written: call.written }),
         ...(call.removed === undefined ? {} : { removed: call.removed }),
@@ -308,7 +310,9 @@ function unnamedReadGaps(events, gaps) {
     const told = new Set(gaps.flatMap((gap) => (gap.kind === 'capability-absent' && gap.eventId !== undefined ? [gap.eventId] : [])));
     return events.filter((event) => {
         const [only, ...more] = event.commands;
-        if (only === undefined || more.length > 0 || told.has(event.id) || event.result?.stage !== 'model' || !outputShowsReach(event))
+        // A further line a line hands a shell stands beside it (`linesReadFor`), and answers nothing of what the line itself printed.
+        const further = new Set(more.length === 0 || only === undefined ? [] : linesReadFor(only));
+        if (only === undefined || more.some((line) => !further.has(line)) || told.has(event.id) || event.result?.stage !== 'model' || !outputShowsReach(event))
             return false;
         const texts = stringsIn(event.result.content);
         return printsUnnamedFiles(only, event.result.printedText === undefined ? texts : [...texts, event.result.printedText]);
@@ -358,6 +362,7 @@ function toResult(result) {
         ...(result.cellText === undefined ? {} : { cellText: result.cellText }),
         ...(result.keysHidden === true ? { keysHidden: true } : {}),
         ...(result.keyWrite === undefined ? {} : { keyWrite: result.keyWrite }),
+        ...(result.failed === undefined ? {} : { failed: result.failed }),
         ...(result.denial === undefined ? {} : { denialKind: result.denial.kind }),
         // WS2: who refused, only where the adapter recognised the marker - an unknown one names nobody.
         ...(result.denial?.recognised === true ? { refusedBy: result.denial.source } : {}),

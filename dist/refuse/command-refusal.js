@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { PRE_TOOL_USE } from '../adapter/claude-code/contract/hooks.js';
 import { SETTINGS_FILES } from '../adapter/claude-code/contract/settings.js';
 import { parsePreToolUseInput, toolNamedIn } from '../adapter/claude-code/hooks/pre-tool-use-input.js';
+import { withoutGoneCopies } from '../adapter/claude-code/settings/copy-present.js';
 import { everywhereRefuseOn, runsEverywhereRefuse } from '../adapter/claude-code/settings/hook-entries.js';
 import { refuseProjectAbove, refuseRulesOf } from '../adapter/claude-code/settings/refuse-project.js';
 import { pendingCommandPlace } from '../adapter/codex/hooks/pending-command.js';
@@ -13,6 +14,7 @@ import { placesNamedIn } from '../core/access/places-named.js';
 import { onAnotherShare } from '../core/guarded-places.js';
 import { protectedPathsInCommand } from '../core/access/protected-access.js';
 import { linesItRuns } from '../core/access/lines-it-runs.js';
+import { ownInvocations } from '../report/own-checks.js';
 import { withProjects } from '../core/policy/another-project.js';
 import { MOST_PLACES_OF_A_LINE, projectsHolding, rulesOfProjects } from '../report/rules-elsewhere.js';
 import { FileAccessError } from '../ports/file-access-error.js';
@@ -35,6 +37,7 @@ const ROLLOUT_TAIL_BYTES = 512 * 1024;
  */
 export class CommandRefusal {
     #dependencies;
+    #read;
     constructor(dependencies) {
         this.#dependencies = dependencies;
     }
@@ -95,10 +98,14 @@ export class CommandRefusal {
      * checks that agree cost time, one missing costs a file. A file that cannot be read runs nothing anybody can know of.
      *
      * APO13: and on the tool this call names - Windows' `PowerShell`, which an entry written before PW5 does not cover.
+     *
+     * `2026-11-25-what-a-hook-runs.md` WR10: and only by an entry whose copy of agentwhy is there - one whose Node or script is gone
+     * fails, and Claude Code lets the call through, so the plugin's copy checks in its place.
      */
     async #personChecksEverywhere(tool) {
-        const { files, home } = this.#dependencies;
-        const settings = parseJsonObject((await textOrUndefined(files, join(home, SETTINGS_FILES.directory, SETTINGS_FILES.shared))) ?? '');
+        const { files, directories, home } = this.#dependencies;
+        const read = parseJsonObject((await textOrUndefined(files, join(home, SETTINGS_FILES.directory, SETTINGS_FILES.shared))) ?? '');
+        const settings = read === undefined ? undefined : await withoutGoneCopies(read, home, directories);
         // Each tool by an entry whose matcher covers it: an entry on `Read` alone leaves the shell to the plugin's copy.
         const tools = new Set([PRE_TOOL_USE.shellTool, PRE_TOOL_USE.readTool, ...(tool === undefined ? [] : [tool])]);
         return settings !== undefined && runsEverywhereRefuse(settings) && [...tools].every((each) => everywhereRefuseOn(settings, each));
@@ -107,7 +114,7 @@ export class CommandRefusal {
     async #decideIn(command, workingDirectory, choice, foundProject, seen) {
         const place = { workingDirectory, home: this.#dependencies.home };
         const parsed = { command };
-        const here = await refuseProjectAbove(this.#dependencies.files, workingDirectory, this.#dependencies.home, { seen });
+        const here = await refuseProjectAbove(this.#dependencies.files, workingDirectory, this.#dependencies.home, { seen, ...(await this.#invocations()) });
         const settled = foundProject ? this.#inFoundProject(choice, here) : choice;
         const toApply = await this.#policy(settled, parsed.command, place, ownProject(settled, here), seen);
         // AO6, widened by `2026-10-05-protected-everywhere.md` G4: the computer-wide check runs in every Codex session;
@@ -207,6 +214,11 @@ export class CommandRefusal {
             return found === undefined ? undefined : { ...choice, settingsPath: join(found.project, relative) };
         return found === undefined ? 'no-project' : refuseRulesOf(found);
     }
+    /** NA1: the invocations the computer's own checks run, read once a decision, for every walk to a project. */
+    #invocations() {
+        this.#read ??= ownInvocations(this.#dependencies.files, this.#dependencies.home).then((invocations) => (invocations.length === 0 ? {} : { invocations }));
+        return this.#read;
+    }
     /**
      * `2026-10-05-protected-everywhere.md` G4: a global policy, written once in `~/.claude/settings.json` and outside
      * every project, is unioned into whatever a project chose, and stands alone where the computer-wide Codex hook
@@ -224,7 +236,7 @@ export class CommandRefusal {
         // named by its whole path, was printed (RWB3).
         // `2026-10-12-windows-paths.md` WP8: never a network share the line does not run on - a word shaped like one cost seconds.
         const projects = await projectsHolding(files, home, placesNamedIn(command, place), own, {
-            most: MOST_PLACES_OF_A_LINE, seen, leftAlone: (folder) => onAnotherShare(folder, place.workingDirectory),
+            most: MOST_PLACES_OF_A_LINE, seen, leftAlone: (folder) => onAnotherShare(folder, place.workingDirectory), ...(await this.#invocations()),
         });
         if (projects.length === 0)
             return chosen;

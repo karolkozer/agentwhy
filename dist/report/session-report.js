@@ -94,6 +94,10 @@ export class SessionReport {
         const checkRuns = htmlPath === undefined || options.share || model.provider !== 'copilot' || this.#dependencies.copilotCheck === undefined
             ? undefined
             : (await this.#dependencies.copilotCheck()) === 'on' && (await refuseProjectAbove(files, rulesFrom, this.#dependencies.home)) !== undefined;
+        // WR10: read for a page, never for a shared one, which says nothing of this machine.
+        const checkGone = htmlPath === undefined || options.share || this.#dependencies.checkGone === undefined
+            ? undefined
+            : await this.#dependencies.checkGone(model.provider, rulesFrom).catch(() => 'unknown');
         const written = htmlPath === undefined
             ? undefined
             : await this.#write(htmlPath, htmlRenderer.render({
@@ -110,6 +114,7 @@ export class SessionReport {
                 ...(projects.length === 0 || options.share ? {} : { elsewhere: projects }),
                 ...(this.#dependencies.timeZone === undefined ? {} : { timeZone: this.#dependencies.timeZone }),
                 ...(checkRuns === undefined ? {} : { checkRuns }),
+                ...(checkGone === undefined ? {} : { checkGone }),
             }), files, whereFor(htmlPath, options.share, model.projectRoot));
         const shown = written?.ok === true && options.open ? await this.#show(htmlPath ?? '') : '';
         // A session that could not be read at all must not exit 0 with a report saying nothing was found: a typo in

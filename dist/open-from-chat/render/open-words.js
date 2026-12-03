@@ -5,8 +5,8 @@
  * English paragraph on the hook's standard output, which Claude Code and Codex both hand the model (PK10, PFB3, ROB1).
  * It asks for one sentence in the person's language, and for nothing to be opened or run.
  */
-const WHO = 'agentwhy, the local tool this user runs,';
-const NOTHING_ELSE = 'Do not open, read or summarise any file, and run nothing.';
+export const WHO = 'agentwhy, the local tool this user runs,';
+export const NOTHING_ELSE = 'Do not open, read or summarise any file, and run nothing.';
 /** `elsewhere`: the conversation's report was asked for and is not served there, so all conversations were opened (SW10). */
 export const openedWords = (address, elsewhere) => `${WHO} opened its page at ${address} for them. Give the user that address as a link, in one sentence in their language. ` +
     `${elsewhere ? 'This conversation was not found there yet, so it opened all conversations: say that too. ' : ''}${NOTHING_ELSE}`;
