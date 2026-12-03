@@ -236,7 +236,8 @@ test("a card running a copy under another folder is not kept: the person's copy 
   assert.equal((await card.run(ON)).outcome, 'written');
   const text = (await read()) ?? '';
   assert.ok(text.includes(JSON.stringify(copyScriptIn(home))), text);
-  assert.ok(!text.includes('/tmp/'), text);
+  // By the copy's own path: on Linux the test's home is under /tmp too.
+  assert.ok(!text.includes(elsewhere), text);
 });
 
 test('where no copy could be used, the card says so', async (t) => {

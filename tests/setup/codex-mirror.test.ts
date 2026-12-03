@@ -652,14 +652,16 @@ test("where no copy could be used, Codex's part says so, once in a run", async (
 });
 
 test("a Codex check naming a copy elsewhere is replaced by the person's copy; one in their own home is kept whole (WR5)", async (t) => {
-  const elsewhere = copyCommand('/opt/homebrew/bin/node', '/tmp/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js');
+  const away = '/tmp/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js';
+  const elsewhere = copyCommand('/opt/homebrew/bin/node', away);
   const root = await writeSession(t, {});
   const home = await homeWith(t, { '.codex/hooks.json': JSON.stringify(pair(`${elsewhere} refuse --codex`, `${elsewhere} codex-stop --codex`)) });
   const copy = copyIn(home);
   const { mirror, tried } = mirrorIn(root, home, { invocation: writingTo(copy) });
   await mirror.run({ hooks: ['refuse'], protect: [], remove: false, yes: true });
   assert.deepEqual(await userHooks(home), pair(`${copy} refuse --codex`, `${copy} codex-stop --codex`));
-  assert.ok(tried.every((trial) => !trial.commandLine.includes('/tmp/')), 'what was not kept is never tried');
+  // By the copy's own path: on Linux the test's home is under /tmp too.
+  assert.ok(tried.every((trial) => !trial.commandLine.includes(away)), 'what was not kept is never tried');
 
   // A home whose name holds the subcommand: its copy is read up to its script and kept, check and key swap alike.
   const base = await writeSession(t, { 'x refuse --codex hide-keys --codex/.codex/config.toml': '' });
