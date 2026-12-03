@@ -541,3 +541,32 @@ test('a run says which calls have no result yet, and nothing where none is missi
   assert.deepEqual((await reportWith(succeeds, writes, [], open).useCase.run(OPTIONS)).openCalls, ['toolu_asking_one']);
   assert.equal((await reportWith(succeeds, writes).useCase.run(OPTIONS)).openCalls, undefined);
 });
+
+// The final review's 9b: a check whose state could not be read is said as not known - never as a check that runs, which would
+// let the page promise a block.
+test('WR10: a page whose check could not be read is drawn with it unknown, never as running', async () => {
+  const pages: ReportPage[] = [];
+  const useCase = new SessionReport({
+    home: '/Users/someone',
+    reader: { read: async () => ({ kind: 'read', model: MODEL }) },
+    files: {
+      readText: async (path: string) => { throw new FileAccessError('not-found', path); },
+      readLines: () => { throw new FileAccessError('not-found', 'lines'); },
+      writeText: async () => undefined,
+      ensureDirectory: async () => undefined,
+    },
+    checkGone: async () => { throw new Error('a read no port names failed'); },
+    createRedactor: (projectRoot: ProjectRoot) => new Redactor('test', projectRoot),
+    createRenderer: (options: ReportOptions) => new TextReportRenderer(options.width),
+    htmlRenderer: { render: (page: ReportPage) => { pages.push(page); return '<!doctype html>'; } },
+    catalogue: { list: async () => ({ directory: '/stored/project', found: false, searched: [], sessions: [] }) },
+    workingDirectory: '/work',
+    browser: { open: async () => true },
+    temporaryDirectory: '/tmp',
+  } as unknown as ConstructorParameters<typeof SessionReport>[0]);
+
+  const result = await useCase.run({ ...OPTIONS, htmlPath: '/out/r.html', policy: DEFAULT_POLICY });
+
+  assert.equal(result.htmlWritten, true);
+  assert.equal(pages[0]?.checkGone, 'unknown');
+});

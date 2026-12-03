@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { NodeFileSystem } from '../../src/infrastructure/node-file-system.ts';
 import type { Chooser } from '../../src/ports/chooser.ts';
@@ -10,7 +10,9 @@ import type { Trial, TrialOutcome } from '../../src/ports/command-trial.ts';
 import { CodexMirror } from '../../src/setup/codex-mirror.ts';
 import { CopilotMirror } from '../../src/setup/copilot-mirror.ts';
 import { ProjectSetup, type SetupOptions } from '../../src/setup/project-setup.ts';
+import { copyCommand } from '../../src/shared/agentwhy-copy.ts';
 import { writeSession } from '../helpers/synthetic-session.ts';
+import { writingInvocation } from '../helpers/fixed-invocation.ts';
 
 // `2026-10-09-copilot-blocks-too.md` CB9, CB19, CBD9 and the plan's step 3: Copilot's check in the person's own
 // `~/.copilot/hooks/agentwhy.json`, written after Claude Code's settings, tried first and only with consent.
@@ -34,6 +36,12 @@ interface World {
   readonly withCodex?: boolean;
   /** A page's route: Copilot written only where a run names it. */
   readonly onlyWhenNamed?: boolean;
+  /** What `forWriting` answers (WR4): a copy's command, or J2's form. Defaults to `agentwhy`, which never reaches Copilot's file. */
+  readonly writing?: string;
+  /** The Node a copy written now would name (WR5): a copy already in the file is kept only with it. */
+  readonly node?: string;
+  /** The version of the agentwhy running (`nothing-updates-by-itself` U7). */
+  readonly version?: string;
 }
 
 function mirrorIn(root: string, home: string, world: World = {}) {
@@ -43,7 +51,8 @@ function mirrorIn(root: string, home: string, world: World = {}) {
   const outcomes = [...(world.trials === null ? [] : world.trials ?? [])];
   const chooser: Chooser = { choose: async (heading) => (asked.push(heading), answers.shift()) };
   const files = new NodeFileSystem();
-  const invocation = { find: async () => 'agentwhy', version: async () => undefined };
+  const writing = writingInvocation('agentwhy', () => ({ invoke: world.writing ?? 'agentwhy' }), world.version);
+  const invocation = { ...writing.invocation, copyNode: async () => world.node ?? '/opt/homebrew/bin/node' };
   const trial = world.trials === null ? {} : {
     trial: { run: async (each: Trial) => (tried.push(each), outcomes.shift() ?? { kind: 'ran' as const, exitCode: 0, stderr: '' }) },
   };
@@ -62,12 +71,13 @@ function mirrorIn(root: string, home: string, world: World = {}) {
     workingDirectory: root,
     home,
     copilotOnThisComputer: async () => world.computer ?? true,
+    invocation,
     ...(world.own === null ? {} : { ownInvocation: world.own ?? OWN }),
     ...trial,
     trialFolder: root,
     ...(world.onlyWhenNamed === undefined ? {} : { onlyWhenNamed: world.onlyWhenNamed }),
   });
-  return { mirror, asked, tried };
+  return { mirror, asked, tried, undone: writing.undone, placedFor: writing.placedFor };
 }
 
 /** A home directory whose `.copilot` folder exists, as every Copilot computer's does - its `hooks` folder not yet. */
@@ -201,31 +211,72 @@ test('R7: off a terminal without --yes the plan is printed and nothing written; 
 });
 
 // Decided 2026-10-12, as Codex's AO9: the agentwhy a check already runs is kept while it can start, so the agentwhys of
-// different projects do not rewrite each other's - its files looked at, never run.
+// different projects do not rewrite each other's - its files looked at, never run. `2026-11-25-what-a-hook-runs.md` WR5: kept
+// only in a form a file of the person's own repeats - `agentwhy`, the pinned `npx` form, a copy in their own home.
 test('an existing check is kept while its agentwhy is there, and replaced where it is gone', async (t) => {
   const root = await writeSession(t, REFUSING);
-  const there = await writeSession(t, { 'bin/node': '', 'lib/agentwhy/dist/cli.js': '' });
-  const theirs = `'${join(there, 'bin', 'node')}' '${join(there, 'lib', 'agentwhy', 'dist', 'cli.js')}'`;
-  const gone = "'/Users/someone/old/node' '/Users/someone/old/agentwhy/dist/cli.js'";
+  const home = await homeWith(t);
+  const copyIn = (place: string): string => copyCommand(join(place, 'bin', 'node'), `${place}/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js`);
+  const placeCopy = async (place: string): Promise<void> => {
+    await mkdir(join(place, 'bin'), { recursive: true });
+    await writeFile(join(place, 'bin', 'node'), '');
+    await mkdir(join(place, '.agentwhy', 'versions', '@agentwhy', 'cli', '0.11.0-3f9a1c2e', 'dist'), { recursive: true });
+    await writeFile(join(place, '.agentwhy', 'versions', '@agentwhy', 'cli', '0.11.0-3f9a1c2e', 'dist', 'cli.js'), '');
+  };
+  const write = async (command: string): Promise<void> => {
+    await mkdir(join(home, '.copilot', 'hooks'), { recursive: true });
+    await writeFile(join(home, ...HOOK_FILE), `${JSON.stringify(ours(command))}\n`);
+  };
 
-  const plain = await homeWith(t, { '.copilot/hooks/agentwhy.json': `${JSON.stringify(ours('agentwhy refuse --copilot || true'))}\n` });
-  assert.match((await mirrorIn(root, plain).mirror.run(COPILOT_ALONE)).output, /already runs agentwhy's check/, "a --command's plain agentwhy is the person's own");
+  await write('agentwhy refuse --copilot || true');
+  assert.match((await mirrorIn(root, home).mirror.run(COPILOT_ALONE)).output, /already runs agentwhy's check/, "a --command's plain agentwhy is the person's own");
 
-  const kept = await homeWith(t, { '.copilot/hooks/agentwhy.json': `${JSON.stringify(ours(`${theirs} refuse --copilot || agentwhy refuse --copilot || true`))}\n` });
-  const { mirror: keeping, tried } = mirrorIn(root, kept);
+  await placeCopy(home);
+  const theirs = copyIn(home);
+  await write(`${theirs} refuse --copilot || agentwhy refuse --copilot || true`);
+  const { mirror: keeping, tried } = mirrorIn(root, home, { node: join(home, 'bin', 'node') });
   assert.equal((await keeping.run(COPILOT_ALONE)).outcome, 'unchanged');
   assert.deepEqual(tried, [], 'nothing found in the file is run where nothing changes');
 
-  const older = await homeWith(t, { '.copilot/hooks/agentwhy.json': `${JSON.stringify(ours(`${theirs} refuse --copilot || true`))}\n` });
-  const updating = await mirrorIn(root, older).mirror.run(COPILOT_ALONE);
+  await write(`${theirs} refuse --copilot || true`);
+  const updating = await mirrorIn(root, home, { node: join(home, 'bin', 'node') }).mirror.run(COPILOT_ALONE);
   assert.match(updating.output, /\n\nCopilot: agentwhy's check in ~\/\.copilot\/hooks\/agentwhy\.json changed\. It holds from Copilot's next new chat/);
-  assert.deepEqual(await hookFile(older), ours(`${theirs} refuse --copilot || agentwhy refuse --copilot || true`), 'the same agentwhy, with the fallback now written');
+  assert.deepEqual(await hookFile(home), ours(`${theirs} refuse --copilot || agentwhy refuse --copilot || true`), 'the same agentwhy, with the fallback now written');
 
-  const stale = await homeWith(t, { '.copilot/hooks/agentwhy.json': `${JSON.stringify(ours(`${gone} refuse --copilot || agentwhy refuse --copilot || true`))}\n` });
-  const replaced = await mirrorIn(root, stale).mirror.run({ ...COPILOT_ALONE, yes: false });
+  const gone = "'/Users/someone/old/node' '/Users/someone/old/agentwhy/dist/cli.js'";
+  await write(`${gone} refuse --copilot || agentwhy refuse --copilot || true`);
+  const replaced = await mirrorIn(root, home).mirror.run({ ...COPILOT_ALONE, yes: false });
   assert.match(replaced.output, /It replaces agentwhy's check there now, which runs: '\/Users\/someone\/old\/node'/);
-  assert.equal((await mirrorIn(root, stale).mirror.run(COPILOT_ALONE)).outcome, 'written');
-  assert.deepEqual(await hookFile(stale), ours(), 'a check whose agentwhy is gone gives way to this one');
+  assert.equal((await mirrorIn(root, home).mirror.run(COPILOT_ALONE)).outcome, 'written');
+  assert.deepEqual(await hookFile(home), ours(), 'a check whose agentwhy is gone gives way to this one');
+
+  // A copy elsewhere, whose files are there, is not kept; nor is Node and a script by their whole paths, whatever they name.
+  const elsewhere = await writeSession(t, {});
+  await placeCopy(elsewhere);
+  const there = await writeSession(t, { 'bin/node': '', 'lib/agentwhy/dist/cli.js': '' });
+  for (const held of [copyIn(elsewhere), `'${join(there, 'bin', 'node')}' '${join(there, 'lib', 'agentwhy', 'dist', 'cli.js')}'`]) {
+    await write(`${held} refuse --copilot || agentwhy refuse --copilot || true`);
+    assert.equal((await mirrorIn(root, home).mirror.run(COPILOT_ALONE)).outcome, 'written', held);
+    assert.deepEqual(await hookFile(home), ours(), held);
+  }
+});
+
+// WR4, CBD9: Copilot's check keeps whole paths of Node and script, the script being the copy's where one is placed; J2's
+// `agentwhy` never reaches Copilot's file.
+test("Copilot's check runs the copy where one is placed, else this agentwhy by its whole paths", async (t) => {
+  const root = await writeSession(t, REFUSING);
+  const home = await homeWith(t);
+  const copy = copyCommand('/opt/homebrew/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js`);
+  const { mirror, tried } = mirrorIn(root, home, { writing: copy });
+  assert.equal((await mirror.run(COPILOT_ALONE)).outcome, 'written');
+  assert.deepEqual(await hookFile(home), ours(`${copy} refuse --copilot || agentwhy refuse --copilot || true`));
+  assert.equal(tried[0]?.commandLine, `${copy} refuse --copilot`);
+
+  for (const writing of ['agentwhy', 'npx @agentwhy/cli@0.11.0', copyCommand('/opt/homebrew/bin/node', `/tmp/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js`)]) {
+    const other = await homeWith(t);
+    await mirrorIn(root, other, { writing }).mirror.run(COPILOT_ALONE);
+    assert.deepEqual(await hookFile(other), ours(), writing);
+  }
 });
 
 // Decided 2026-10-12: `--codex --copilot` runs both parts, and a part named on the command line that was refused is the
@@ -321,4 +372,89 @@ test('on a page\'s route, only a run that names Copilot writes or removes its fi
   assert.deepEqual(await hookFile(home), ours());
   await mirror.run({ protect: [], remove: true, yes: true, copilot: true, hooks: [] });
   assert.equal(await exists(join(home, ...HOOK_FILE)), false, 'the ticked one takes it out');
+});
+
+// Fix round 1, WR3 as amended: a copy placed for the trial goes back where Copilot's file was not written with it.
+test("a declined, previewed or failed Copilot write takes back the copy placed for its trial; a written one keeps it", async (t) => {
+  const root = await writeSession(t, REFUSING);
+  for (const [name, world, yes] of [
+    ['a preview', {}, false],
+    ['declined', { interactive: true, answers: [1] }, false],
+    ['a failed trial', { trials: [{ kind: 'ran', exitCode: 1, stderr: 'no' }] as const }, true],
+  ] as const) {
+    const home = await homeWith(t);
+    const copy = copyCommand('/opt/homebrew/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js`);
+    const run = mirrorIn(root, home, { ...world, writing: copy });
+    assert.notEqual((await run.mirror.run({ ...COPILOT_ALONE, yes })).outcome, 'written', name);
+    assert.equal(run.undone(), 1, name);
+  }
+  const home = await homeWith(t);
+  const copy = copyCommand('/opt/homebrew/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js`);
+  const written = mirrorIn(root, home, { writing: copy });
+  assert.equal((await written.mirror.run(COPILOT_ALONE)).outcome, 'written');
+  assert.equal(written.undone(), 0);
+});
+
+// Fix round 1, WR5: a copy in Copilot's file is kept only with the Node this run would write.
+test('a Copilot check naming a copy with another Node is not kept, whatever its files', async (t) => {
+  const root = await writeSession(t, REFUSING);
+  const home = await homeWith(t);
+  await mkdir(join(home, 'bin'), { recursive: true });
+  await writeFile(join(home, 'bin', 'node'), '');
+  const script = `${home}/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js`;
+  await mkdir(join(script, '..'), { recursive: true });
+  await writeFile(script, '');
+  const odd = copyCommand(join(home, 'bin', 'node'), script);
+  await mkdir(join(home, '.copilot', 'hooks'), { recursive: true });
+  await writeFile(join(home, ...HOOK_FILE), `${JSON.stringify(ours(`${odd} refuse --copilot || agentwhy refuse --copilot || true`))}\n`);
+  assert.equal((await mirrorIn(root, home).mirror.run(COPILOT_ALONE)).outcome, 'written');
+  assert.deepEqual(await hookFile(home), ours());
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR4, WR9: `init --update` at a terminal moves Copilot's check to the copy wherever agentwhy's
+// file is - by whole paths written before the copy, or an older copy; never a newer copy down (focus 4), and nothing where no copy
+// could be kept or no check is held. A page's Update never writes it: only Copilot's own window does (CB9, R7).
+const UPDATE: SetupOptions = { protect: [], remove: false, yes: true, update: true };
+const copyAt = (home: string, version: string): string => copyCommand('/opt/homebrew/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/${version}-3f9a1c2e/dist/cli.js`);
+const withCheck = (invoke: string): string => `${JSON.stringify(ours(`${invoke} refuse --copilot || agentwhy refuse --copilot || true`))}\n`;
+
+test("init --update moves Copilot's check by whole paths, or an older copy, to 0.11.0's copy; a page's Update leaves it", async (t) => {
+  const root = await writeSession(t, {});
+  for (const held of [OWN, 'older']) {
+    const home = await homeWith(t);
+    const before = held === 'older' ? copyAt(home, '0.10.0') : held;
+    await mkdir(join(home, '.copilot', 'hooks'), { recursive: true });
+    await writeFile(join(home, ...HOOK_FILE), withCheck(before));
+    const copy = copyAt(home, '0.11.0');
+    const page = await mirrorIn(root, home, { writing: copy, version: '0.11.0', onlyWhenNamed: true }).mirror.run(UPDATE);
+    assert.doesNotMatch(page.output, /Copilot/, `${held}: the page's Update`);
+    assert.equal(await readFile(join(home, ...HOOK_FILE), 'utf8'), withCheck(before), `${held}: the page's Update`);
+    const run = mirrorIn(root, home, { writing: copy, version: '0.11.0' });
+
+    const result = await run.mirror.run(UPDATE);
+
+    assert.equal(result.outcome, 'written', `${held}: ${result.output}`);
+    assert.deepEqual(await hookFile(home), ours(`${copy} refuse --copilot || agentwhy refuse --copilot || true`), held);
+    assert.match(result.output, /Copilot: agentwhy's check in ~\/\.copilot\/hooks\/agentwhy\.json changed/);
+    assert.equal(run.tried[0]?.commandLine, `${copy} refuse --copilot`, 'tried first');
+    assert.deepEqual([run.placedFor.length, run.undone()], [2, 1], 'the project\'s copy, with no hook of its own to move, goes back; Copilot\'s stays');
+  }
+});
+
+test("focus 4: an update to 0.11.0 leaves Copilot's check on a copy of 0.12.0, and moves nothing where no copy could be kept", async (t) => {
+  const root = await writeSession(t, {});
+  const home = await homeWith(t);
+  await mkdir(join(home, '.copilot', 'hooks'), { recursive: true });
+  const newer = withCheck(copyAt(home, '0.12.0'));
+  await writeFile(join(home, ...HOOK_FILE), newer);
+  const kept = mirrorIn(root, home, { writing: copyAt(home, '0.11.0'), version: '0.11.0' });
+  await kept.mirror.run(UPDATE);
+  assert.equal(await readFile(join(home, ...HOOK_FILE), 'utf8'), newer);
+  assert.deepEqual(kept.tried, []);
+
+  await writeFile(join(home, ...HOOK_FILE), withCheck(OWN));
+  const npx = mirrorIn(root, home, { writing: 'npx @agentwhy/cli@0.11.0', version: '0.11.0' });
+  const result = await npx.mirror.run(UPDATE);
+  assert.doesNotMatch(result.output, /Copilot/);
+  assert.equal(await readFile(join(home, ...HOOK_FILE), 'utf8'), withCheck(OWN));
 });

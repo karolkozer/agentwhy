@@ -112,6 +112,47 @@ test('refuse, as a hook: a listing whose names a program opens reaches what it l
   }
 });
 
+// `2026-10-11-a-folder-found-while-it-runs.md` FW6 (FWO1), FWB4: a listing that leaves the protected names out with `!` or
+// `-not` was refused for them - the article's false refusal and four of the maintainer's own lines.
+test('refuse, as a hook: a listing that leaves the protected names out reaches none of them', async (t) => {
+  const root = await writeSession(t, { ...PROJECT, 'config/.env': 'X=1\n', 'config/app.json': '{}\n', 'notes.txt': 'n\n', 'braces/{a,b}.env': 'L=1\n' });
+  for (const command of [
+    "find . -maxdepth 1 -type f ! -name '.env*' -name '*.txt' -exec cat {} \\;",
+    "find config -type f ! -name '.env*' -exec cat {} \\;",
+    "find config -type f -not -name .env | xargs cat",
+    "find config -name '*.{json,md}' -exec cat {} +",
+  ]) {
+    assert.deepEqual(await runCli(['refuse'], { input: shell(command, root) }), { code: 0, stdout: '', stderr: '' }, command);
+  }
+  for (const command of [
+    "find config -type f ! -name '*.json' -exec cat {} \\;",
+    "find config -type f ! ! -name '.env*' -exec cat {} \\;",
+    "find config -type f ! -name '.env*' -o -name '*.json' -exec cat {} \\;",
+    "find config -type f \\( ! -name '.env*' \\) -exec cat {} \\;",
+    "find config -type f ! -name '.e[n]v' -exec cat {} \\;",
+    // The review of c5a88c51: each of these printed `config/.env` - a test after an action is asked too late, and
+    // `find` reads `\\.env` and `[[:punct:]]env` as `.env`.
+    "find config -type f -exec cat {} + ! -name '.env*'",
+    "for f in $(find config -type f -print ! -name '.env*'); do cat \"$f\"; done",
+    "find config -type f -print0 ! -name '.env*' | xargs -0 cat",
+    "find config -type f -exec cat {} + -name '*.json'",
+    "find config -name '\\.env' -exec cat {} +",
+    "find config -name '[[:punct:]]env' -exec cat {} +",
+    "d=$(find config -name '\\.env' | head -1); cat \"$d\"",
+    "d=$(find config -print ! -name '.env*' | head -1); cat \"$d\"",
+    "d=$(find config ! -name '{.env,x}' | head -1); cat \"$d\"",
+    // FW6's second review: a second `-exec` prints what the first only named, and a brace is text to `find`.
+    "find config -exec true {} ';' -exec cat {} ';'",
+    "find config -name '*.json' -exec true {} \\; -o -exec cat {} \\;",
+    "find braces -name '{a,b}.env' -exec cat {} +",
+  ]) {
+    assert.equal((await runCli(['refuse'], { input: shell(command, root) })).code, 2, command);
+  }
+  // grep's `-o` after `-exec` is no `-o` of find's: `docs/.env` is never handed to it.
+  const docs = await writeSession(t, { 'docs/.env': 'Y=1\n', 'docs/a.md': '# a\n' });
+  assert.deepEqual(await runCli(['refuse'], { input: shell("find docs -name '*.md' -exec grep -o TODO {} +", docs) }), { code: 0, stdout: '', stderr: '' });
+});
+
 // §2.17, found 2026-10-10: the parser read the shell's reserved words as programs, so a recursive search wrapped in one -
 // `if`, `then`, `{`, `do`, `!` - was never seen as a search, and ran while the same search alone was refused.
 test('refuse, as a hook: a recursive search inside a compound command is refused as it is alone', async (t) => {

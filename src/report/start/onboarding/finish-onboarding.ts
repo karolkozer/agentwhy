@@ -41,9 +41,13 @@ export type FinishAnswer =
    * Every change was tried, in order; `recorded` says whether the record was kept (W22, W26). `codex`, in a project that
    * uses Codex and blocks files in Claude Code after Finish, is whether Codex's hook runs too (W20a, `codex-blocks-too`
    * CK8): Done then says what Codex needs, or that it is not blocked yet. `openFromChat`: for which AI *open agentwhy* is
-   * answered now (`open-agentwhy-from-the-chat` RO9).
+   * answered now (`open-agentwhy-from-the-chat` RO9); `updateFromChat`, for which *update agentwhy* is (`update-agentwhy-from-the-chat`
+   * UF9).
    */
-  | { readonly outcome: 'finished'; readonly results: readonly FinishResult[]; readonly recorded: boolean; readonly codex?: 'on' | 'off'; readonly openFromChat?: OpenFromChatHere };
+  | {
+    readonly outcome: 'finished'; readonly results: readonly FinishResult[]; readonly recorded: boolean; readonly codex?: 'on' | 'off';
+    readonly openFromChat?: OpenFromChatHere; readonly updateFromChat?: OpenFromChatHere;
+  };
 
 /**
  * Finish (`.ai/specs/2026-09-24-onboarding.md` W14-W16, W22): the person's choices, written through the routes Settings
@@ -75,7 +79,11 @@ export async function finishOnboarding(dependencies: FinishDependencies, choices
   const state = after !== undefined && after.refuse !== false ? after.codex : undefined;
   const codex = state === 'stale' ? 'off' : state;
   const openFromChat = after?.openFromChat;
-  return { outcome: 'finished', results, recorded, ...(codex === undefined ? {} : { codex }), ...(openFromChat === undefined ? {} : { openFromChat }) };
+  const updateFromChat = after?.updateFromChat;
+  return {
+    outcome: 'finished', results, recorded, ...(codex === undefined ? {} : { codex }), ...(openFromChat === undefined ? {} : { openFromChat }),
+    ...(updateFromChat === undefined ? {} : { updateFromChat }),
+  };
 }
 
 async function written(dependencies: FinishDependencies, change: OnboardingChange, scope: SettingsFile, telling: ReadonlySet<string>): Promise<FinishResult> {

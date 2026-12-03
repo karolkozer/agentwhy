@@ -193,3 +193,39 @@ test('a record of marks that cannot be read hides nothing, and a mark that canno
   assert.equal(digests[0]?.marks?.unreadable, true);
   assert.equal(result.outcome, 'mark-failed');
 });
+
+// `2026-11-25-what-a-hook-runs.md` WR10: a hook of the person's own runs a copy of agentwhy that is gone, so it fails and every call
+// goes through - `check` says the check does not run there, where, and the command that puts it back; nothing where it is there.
+test('check says a check whose copy is gone does not run, and how to put it back', async () => {
+  const script = '/Users/someone/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js';
+  const node = '/opt/homebrew/bin/node';
+  const settings = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: `NODE_OPTIONS= '${node}' '${script}' watch` }] }] } });
+  const run = async (there: readonly string[]) => {
+    const check = new SessionCheck({
+      catalogue: { list: async () => LISTING },
+      report: { run: async () => ({ outcome: 'complete', output: '', actions: actions([]) }) },
+      files: {
+        readText: async (path) => {
+          if (path === '/work/project/.claude/settings.local.json') return settings;
+          throw new FileAccessError('not-found', path);
+        },
+        readLines: () => { throw new Error('not read'); },
+      },
+      directories: {
+        kindOf: async (path) => { if (there.includes(path)) return 'file'; throw new FileAccessError('not-found', path); },
+        list: async () => [],
+        modifiedAt: async () => 0,
+      },
+      home: '/Users/someone',
+      createRenderer: () => ({ render: () => 'DIGEST\n' }),
+      marks: { read: async () => ({ records: [], skipped: 0, failed: false }), append: async () => true },
+      workingDirectory: '/work/project',
+      now: NOW,
+    });
+    return (await check.run({ ...WEEK, share: false, full: false })).output;
+  };
+
+  const gone = await run([node]);
+  assert.match(gone, /^agentwhy's check does not run in this project's own settings \(\.claude\/settings\.local\.json\): the copy of agentwhy it runs is gone from your home folder, so nothing your AI does is checked\.\nPut it back: npx @agentwhy\/cli init --update\n\nDIGEST\n$/);
+  assert.equal(await run([node, script]), 'DIGEST\n');
+});

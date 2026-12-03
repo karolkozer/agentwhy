@@ -9,6 +9,44 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 <!-- Add unreleased changes here. -->
 
+## [0.11.0] - 2026-12-03
+
+### Added
+
+- **A package installed after a web page named it.** In a Claude Code conversation, Step by step says when your AI
+  installed a package that a page it read, or a web search, had named before - *Installed `fictional-setup-helper` after
+  reading `docs.example.com/setup-guide`* - and the web step says which install it named. Where npm reported that an
+  install script ran, the summary lists it too. What the script did is in no record agentwhy reads, and the page says so;
+  agentwhy does not stop an install, and does not judge the package. npm can stop install scripts
+  itself with `strict-allow-scripts=true` in the project's `.npmrc`.
+- **Write `update agentwhy` to Claude Code or Codex to open the newest agentwhy and update from its page.** It is fetched
+  through `npx` from `~/.agentwhy/fetch`, with your `~/.npmrc` and never your project's npm settings, and nothing is
+  written until you press **Update**. The Claude Code plugin is still updated from the Plugins window or `/plugin`.
+  [Updating agentwhy](docs/reference.md#updating-agentwhy).
+
+### Changed
+
+- **Hooks run a copy of agentwhy kept in your home folder, in about a third of the time.** The checks `init` and Settings
+  write into your own files (`settings.local.json`, `~/.claude/settings.json`, Codex's and Copilot's) start agentwhy from
+  a copy under `~/.agentwhy/versions/` instead of through `npx`: about 0.17 s a call, where `npx` took about 0.5 s. A
+  project's shared `.claude/settings.json` keeps `npx @agentwhy/cli@<version>`, and so does Windows. Nothing moves by
+  itself: press **Update** on agentwhy's page, or run `npx @agentwhy/cli init --update`, to move the hooks you have. If a
+  copy goes missing, Settings and `check` say so, with **Put it back**; Uninstall removes copies no hook runs.
+- **The Claude Code plugin starts Node with nothing set beside it**, in its hooks, its skills and its card's server.
+- **The card in the chat answers in one view.** Asked about a conversation, the card in the Claude desktop app says what
+  happened in one sentence, names up to three private files with what happened to each, shows one *To do* with **Fix it**
+  where there is something to do, and opens the report for the rest - no tabs, tiles or row of steps, and a plain
+  background. A card about your conversations keeps its tabs.
+
+### Fixed
+
+- **Codex's check, set up with a command of your own.** Where `init --command` was given a command that does not name
+  agentwhy - a copy of it in a folder of another name - Codex's check was written and said to block, and then blocked
+  nothing, without a word. It now knows the project by the command it was set up with.
+- **More ways a command is handed to a shell.** `echo 'cat .env' | sh 2>&1`, a heredoc with a redirection, a pipe through
+  `tee` or out of a group, `eval`, `bash -euo pipefail -c` and `sudo -Eu app bash -c` are read as the command they run, so a
+  blocked file they name is refused and listed. `bash -n`, which runs nothing, is no longer refused.
+
 ## [0.10.0] - 2026-11-25
 
 ### Added

@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { openRequest } from '../../../../src/core/message/open-request.ts';
+import { runInNewContext } from 'node:vm';
+import { openRequest, updateRequest } from '../../../../src/core/message/open-request.ts';
 import { Redactor } from '../../../../src/core/redaction/redactor.ts';
 import type { Redacted } from '../../../../src/core/redaction/redacted.ts';
 import type { CheckRow } from '../../../../src/report/check/check-lines.ts';
 import { translator } from '../../../../src/report/render/report-copy.ts';
 import type { Tally } from '../../../../src/report/report-model.ts';
+import { COME_BACK_JS } from '../../../../src/report/start/onboarding/done.ts';
 import { INTRO_KEY } from '../../../../src/report/start/onboarding/intro.ts';
 import { OnboardingRenderer } from '../../../../src/report/start/onboarding/onboarding-renderer.ts';
 import { ONBOARDING_SCRIPT } from '../../../../src/report/start/onboarding/onboarding-script.ts';
@@ -490,7 +492,7 @@ test('the step offers only projects not set up, counts the rest, and keeps the r
 test('RO9: every Done holds the way back for both AIs, each alone and none, and shows the terminal until Finish answers', () => {
   const forms = [page(), page({ check: { rows: [row('template', '.env.example')], refusedAttempts: 0 } })].map((html) => screen(html, 'done').replaceAll('\u00a0', ' '));
   for (const done of forms) {
-    assert.equal(done.match(/data-ob-back="/g)?.length, 4);
+    assert.equal(done.match(/data-ob-back="/g)?.length, 7, 'UF9: each AI with update agentwhy too');
     for (const [kind, words] of [
       ['both', 'To come back, write “open agentwhy” to Claude Code or Codex.'],
       ['claude', 'To come back, write “open agentwhy” to Claude Code.'],
@@ -503,6 +505,56 @@ test('RO9: every Done holds the way back for both AIs, each alone and none, and 
     }
     assert.doesNotMatch(done.slice(done.indexOf('data-ob-back')), /Copilot/);
   }
+});
+
+// `2026-11-25-update-agentwhy-from-the-chat.md` UF9: beside each AI's line, one that names *update agentwhy* too, hidden until
+// Finish's answer says that phrase is answered by the same AIs.
+test('UF9: every Done holds, per AI, the way back with update agentwhy in the same sentence, hidden until Finish answers', () => {
+  const forms = [page(), page({ check: { rows: [row('template', '.env.example')], refusedAttempts: 0 } })].map((html) => screen(html, 'done').replaceAll('\u00a0', ' '));
+  for (const done of forms) {
+    for (const [kind, words] of [
+      ['both', 'To come back, write “open agentwhy” to Claude Code or Codex - and “update agentwhy” for a new version.'],
+      ['claude', 'To come back, write “open agentwhy” to Claude Code - and “update agentwhy” for a new version.'],
+      ['codex', 'To come back, write “open agentwhy” to Codex - and “update agentwhy” for a new version.'],
+    ] as const) {
+      const line = new RegExp('<p class="ob-back" data-ob-back="' + kind + '" data-ob-back-update hidden>(.*?)</p>').exec(done);
+      assert.ok(line?.[1]?.includes(words), kind);
+    }
+    assert.doesNotMatch(done, /data-ob-back="none" data-ob-back-update/, 'the terminal is the way back and to a new version alike');
+  }
+  const done = screen(page(), 'done');
+  for (const [lang, words] of [
+    ['pl', 'Żeby wrócić, napisz „otwórz\u00a0agentwhy” do Claude Code lub Codex - a po nową wersję „zaktualizuj\u00a0agentwhy”.'],
+    ['de', 'Zum Zurückkommen schreib Claude Code oder Codex: „öffne\u00a0agentwhy“ - und für eine neue Version „aktualisiere\u00a0agentwhy“.'],
+  ] as const) assert.ok(done.includes('<span class="i18n" lang="' + lang + '">' + words), lang);
+  for (const phrase of ['“update\u00a0agentwhy”', '„zaktualizuj\u00a0agentwhy”', '„aktualisiere\u00a0agentwhy“']) assert.equal(updateRequest(phrase, []), true, phrase);
+});
+
+// The script draws one line from Finish's answer: *update agentwhy* only where it is answered by the same AIs as *open agentwhy*.
+test('UF9: the script shows the update line only where both phrases are answered by the same AIs', () => {
+  const kinds = ['both', 'claude', 'codex', 'none'] as const;
+  const lines = [...kinds.map((kind) => ({ kind, update: false })), ...kinds.slice(0, 3).map((kind) => ({ kind, update: true }))]
+    .map(({ kind, update }) => ({ dataset: { obBack: kind }, hidden: kind !== 'none', update, hasAttribute: (name: string) => update && name === 'data-ob-back-update' }));
+  const root = { querySelectorAll: (selector: string) => (selector === '[data-ob-screen="done"] [data-ob-back]' ? lines : []) };
+  const shown = (open: object | undefined, update: object | undefined): string[] => {
+    runInNewContext(COME_BACK_JS + '\ncomeBack("done", open, update);', { root, open, update });
+    return lines.filter((line) => !line.hidden).map((line) => line.dataset.obBack + (line.update ? '.update' : ''));
+  };
+  const both = { claudeCode: true, codex: true };
+  const claude = { claudeCode: true, codex: false };
+  const codex = { claudeCode: false, codex: true };
+  const neither = { claudeCode: false, codex: false };
+  assert.deepEqual(shown(both, both), ['both.update']);
+  assert.deepEqual(shown(claude, claude), ['claude.update']);
+  assert.deepEqual(shown(codex, codex), ['codex.update']);
+  assert.deepEqual(shown(both, claude), ['both'], 'kinds that differ keep today\'s line');
+  assert.deepEqual(shown(claude, neither), ['claude']);
+  assert.deepEqual(shown(claude, undefined), ['claude'], 'not read, not named');
+  assert.deepEqual(shown(neither, neither), ['none']);
+  assert.deepEqual(shown(undefined, undefined), ['none']);
+  assert.ok(ONBOARDING_SCRIPT.includes(COME_BACK_JS), 'the page runs the same function');
+  assert.match(ONBOARDING_SCRIPT, /comeBack\('done', answer\.openFromChat, answer\.updateFromChat\)/);
+  assert.match(ONBOARDING_SCRIPT, /comeBack\('everywhere-done', answer\.openFromChat\);/, 'UFD10: the computer\'s Done names no update');
 });
 
 test('RO9: the phrase is written in each language as that language is answered', () => {

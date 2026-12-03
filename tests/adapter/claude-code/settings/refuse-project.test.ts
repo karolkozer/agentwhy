@@ -78,3 +78,18 @@ test('a value quoted in part is read as the one word the shell makes of it', () 
   assert.deepEqual(at('agentwhy refuse --settings /Users/someone/my\\ shop/.claude/settings.json'), { settingsPath: '/Users/someone/my shop/.claude/settings.json' }, 'an escaped space holds the word together');
   assert.deepEqual(at('agentwhy refuse --settings "/Users/someone/my shop/.claude/settings.json" --quiet'), { settingsPath: '/Users/someone/my shop/.claude/settings.json' }, 'a flag after it is not taken in');
 });
+
+// `2026-11-26-a-check-that-names-no-agentwhy.md` NA1: `init --command` writes every hook with the text it was given, which may
+// name agentwhy nowhere. That text, read off the computer's own checks, is how a project's `refuse` is known - as `init` knows it.
+test('NA1: a project whose refuse runs an invocation of the computer\'s own checks is found, however it is written', async (t) => {
+  for (const invoke of ['node "/opt/tool/src/cli.ts"', 'node ~/tools/new/src/cli.ts', 'node "$HOME/tools/new/src/cli.ts"', 'node /x/my\\ new/src/cli.ts', 'node --no-warnings /x/new/src/cli.ts',
+    'env VAR=1 node /x/new/src/cli.ts', 'node "C:\\tools\\agent\\cli.ts"', '"C:\\Program Files\\nodejs\\node.exe" "C:/tools/agent/cli.ts"', 'tool']) {
+    const root = await writeSession(t, { '.claude/settings.local.json': running(`${invoke} refuse --settings "$CLAUDE_PROJECT_DIR/.claude/settings.local.json"`), 'src/a.ts': '' });
+    assert.equal(await refuseProjectAbove(files, join(root, 'src'), HOME), undefined, `by a name alone, as before: ${invoke}`);
+    assert.equal((await refuseProjectAbove(files, join(root, 'src'), HOME, { invocations: [invoke] }))?.project, root, invoke);
+  }
+  for (const command of ['node "/opt/tool/src/cli.ts" watch', 'node "/opt/other/src/cli.ts" refuse', 'node "/opt/tool/src/cli.tsx" refuse', 'echo node "/opt/tool/src/cli.ts" refuse']) {
+    const none = await writeSession(t, { '.claude/settings.local.json': running(command), 'b.ts': '' });
+    assert.equal(await refuseProjectAbove(files, none, HOME, { invocations: ['node "/opt/tool/src/cli.ts"'] }), undefined, command);
+  }
+});

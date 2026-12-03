@@ -1,6 +1,7 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
 import type { OnwardLanding } from '../core/access/next-landings.ts';
+import type { PackageManager } from '../core/access/package-installs.ts';
 import type { AccessSource } from '../core/access/protected-access.ts';
 import type { ReturnStrength } from '../core/access/returns.ts';
 import type { UseLanding, UseSource } from '../core/access/uses.ts';
@@ -87,6 +88,11 @@ export interface ReportModel {
    * there was none, and from older models.
    */
   readonly guardChanges?: readonly GuardChangeView[];
+  /**
+   * `2026-11-28-an-install-after-a-page.md` IA4-IA7: each package an AI installed after a web step of its own stream named it,
+   * with what npm said of install scripts. Absent where there was none, and from older models.
+   */
+  readonly installs?: readonly InstallView[];
   /**
    * `2026-11-24-talking-about-agentwhy.md` CV16: how many times each private or tracked file was read, stopped or only seen, most
    * wanted first. Absent where no call met one, and from older models.
@@ -247,6 +253,37 @@ export interface GuardChangeView {
   readonly via: 'tool' | 'shell';
 }
 
+/**
+ * One install after a page (IA4-IA7), as a page says it: never a value, a URL's user, password, query or fragment, and under
+ * `--share` no address and no script's command.
+ */
+export interface InstallView {
+  /** The AI that installed it, by its index among the session's agents - the graph's. */
+  readonly agentIndex: number;
+  /** The installing step's action number (`RunStep.sequence`). */
+  readonly step: number;
+  readonly manager: PackageManager;
+  /** A name or a path through the redactor; a URL as its `shownAddress`, scanned - under `--share` its archive's name alone. */
+  readonly package: Redacted;
+  /**
+   * Plan B3, B10: `installed` - the runtime did not mark it an error and the line's status is the install's; `ran` - not marked an
+   * error, but the line's status is another command's (`| tail`, `; echo`), so it may not have ended well; `failed` - it ended
+   * with an exit code that is not 0; `stopped` - it was refused; `unknown` - the record does not say how it ended.
+   */
+  readonly outcome: 'installed' | 'ran' | 'failed' | 'stopped' | 'unknown';
+  /** The web step whose result named it: its AI and action number, a page or a search, and a page's address where it named one. */
+  readonly page: { readonly agentIndex: number; readonly step: number; readonly kind: 'page' | 'search'; readonly address?: Redacted };
+  /** IA3's helper route: the helper whose reply named it, by its index; `page` is then that helper's. */
+  readonly through?: number;
+  /** IA5, npm alone: what npm said. Absent where it said neither word - never "no script ran". */
+  readonly scripts?: {
+    readonly kind: 'ran' | 'stopped';
+    readonly named: readonly { readonly package: Redacted; readonly event: Redacted; readonly command?: Redacted }[];
+  };
+  /** IA6 (B6): what an install script did is in no record agentwhy reads - on every install but one npm stopped the scripts of. */
+  readonly notKnown: boolean;
+}
+
 /** What a change did (OG2), each with the file name its rule is for. */
 export type GuardSaid =
   | { readonly kind: 'took-out-block' | 'added-block' | 'added-allow' | 'changed-rule' | 'took-off-track'; readonly pattern: Redacted }
@@ -331,6 +368,10 @@ export interface RunStep {
   readonly refusedBy?: RefusalSource;
   /** WK7: agentwhy stopped this write from putting the placeholder over a key, or the write put it there. */
   readonly keyWrite?: StepKeyWrite;
+  /** IA4: the installs of this step a web step named before it - their indexes in `ReportModel.installs`. */
+  readonly installs?: readonly number[];
+  /** IA4: the installs this web step named - their indexes in `ReportModel.installs`. */
+  readonly named?: readonly number[];
   /** SB3, SB4: the files it reached, private ones first, at most `RUN_FILES_KEPT`. */
   readonly files: readonly RunFile[];
   readonly filesLeftOut?: number;

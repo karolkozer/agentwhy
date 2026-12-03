@@ -6,7 +6,7 @@ import { computerForm, readDenyRules } from '../../../adapter/claude-code/policy
 import { denyEntriesFor, denyEntriesIn } from '../../../adapter/claude-code/settings/deny-entries.ts';
 import type { PluginPresence } from '../../../adapter/claude-code/settings/plugin-state.ts';
 import { entryMissingIn, openFromChatIn, type OpenFromChatHere, type WhereItWorksDependencies } from '../../../open-from-chat/where-it-works.ts';
-import { codexCheckState } from '../../../adapter/codex/settings/codex-check.ts';
+import { codexCheckState, type CopyVouch } from '../../../adapter/codex/settings/codex-check.ts';
 import type { DirectoryReader } from '../../../ports/directory-reader.ts';
 import { FileAccessError } from '../../../ports/file-access-error.ts';
 import type { FileReader } from '../../../ports/file-reader.ts';
@@ -50,7 +50,9 @@ export type EverywhereAnswer =
   /**
    * Each half tried. `codex`, where Codex is used on this computer and something was blocked, is whether agentwhy's
    * check runs there now - read from Codex's own files after the write, never assumed (AO3, GD13). `openFromChat`, where the
-   * onboarding's step finished: for which AI *open agentwhy* is answered now (`open-agentwhy-from-the-chat` RO9).
+   * onboarding's step finished: for which AI *open agentwhy* is answered now (`open-agentwhy-from-the-chat` RO9). Never where
+   * *update agentwhy* is: on the computer's own page that phrase is answered with directions and no new version
+   * (`update-agentwhy-from-the-chat` UF9, UFD10), so the computer's Done does not name it.
    */
   | { readonly outcome: 'finished'; readonly results: readonly EverywhereResult[]; readonly codex?: 'on' | 'off'; readonly openFromChat?: OpenFromChatHere };
 
@@ -67,10 +69,25 @@ export interface EverywhereDependencies {
   readonly plugin?: () => Promise<PluginPresence>;
   /** How this process runs agentwhy, for a hook written that way (`hookRun`). Absent: only a command that names agentwhy is read. */
   readonly invoke?: () => Promise<string>;
+  /**
+   * `2026-11-25-what-a-hook-runs.md` WR10: the Node a copy written now would name. Codex's check that runs a copy reads `on` only
+   * where that copy is there with this Node; absent, no copy is vouched for.
+   */
+  readonly copyNode?: () => Promise<string | undefined>;
   /** GD23: the computer's alerts - `GlobalProtect`'s, read and written. Absent: the page offers no switch for them. */
-  readonly alerts?: { on(): Promise<boolean | 'unreadable'>; set(on: boolean): Promise<SetupResult> };
+  readonly alerts?: ComputerSwitch;
   /** RW14: the computer's check of shell commands in Claude Code, taken out with the rest of the computer's setup. */
-  readonly check?: { on(): Promise<boolean | 'unreadable'>; set(on: boolean): Promise<SetupResult> };
+  readonly check?: ComputerSwitch;
+}
+
+/**
+ * One of the computer's hooks: `on` whether it runs - its copy there (`2026-11-25-what-a-hook-runs.md` WR10) - for the switch;
+ * `written` whether the file holds it whatever it runs, for Uninstall and for whether the computer was set up (absent: `on`).
+ */
+export interface ComputerSwitch {
+  on(): Promise<boolean | 'unreadable'>;
+  written?(): Promise<boolean | 'unreadable'>;
+  set(on: boolean): Promise<SetupResult>;
 }
 
 /**
@@ -114,7 +131,7 @@ export class Everywhere {
 
   async #whereItWorks(): Promise<WhereItWorksDependencies> {
     const { files, home, invoke } = this.#dependencies;
-    return { files, home, invoke: (await invoke?.()) ?? '', plugin: false };
+    return { files, home, invoke: (await invoke?.()) ?? '', plugin: false, copies: await this.#copies() };
   }
 
   async #protect(choices: EverywhereChoices): Promise<EverywhereAnswer> {
@@ -156,9 +173,15 @@ export class Everywhere {
     }
     if (choices.alerts !== undefined) results.push(await this.#alerts(choices.alerts));
     const codex = choices.block.length > 0 && (await this.#dependencies.codexOnThisComputer())
-      ? ((await codexCheckState(this.#dependencies.files, this.#dependencies.home)) === 'on' ? 'on' : 'off')
+      ? ((await codexCheckState(this.#dependencies.files, this.#dependencies.home, await this.#copies())) === 'on' ? 'on' : 'off')
       : undefined;
     return { outcome: 'finished', results, ...(codex === undefined ? {} : { codex }) };
+  }
+
+  /** WR10: what Codex's check that runs a copy is held to; a run that does not know its Node vouches for no copy. */
+  async #copies(): Promise<CopyVouch> {
+    const node = this.#dependencies.copyNode;
+    return { directories: this.#dependencies.files, node: node === undefined ? undefined : await node() };
   }
 
   #plugin(): Promise<PluginPresence> {
@@ -181,7 +204,7 @@ export class Everywhere {
    * before its setup was recorded, which a run records silently, as N6 records a project (GD26).
    */
   async setUp(): Promise<boolean> {
-    const [pairs, lists, alerts] = await Promise.all([this.#ownPairs(), this.#dependencies.tellLists.read(), this.#dependencies.alerts?.on()]);
+    const [pairs, lists, alerts] = await Promise.all([this.#ownPairs(), this.#dependencies.tellLists.read(), written(this.#dependencies.alerts)]);
     return (pairs !== 'unreadable' && pairs.length > 0) || (lists.computer !== 'unreadable' && lists.computer.length > 0) || alerts === true;
   }
 
@@ -202,13 +225,13 @@ export class Everywhere {
     if (told === 'unreadable') results.push({ change: 'untell', written: false });
     else if (told.length > 0) results.push({ change: 'untell', written: await this.#dependencies.tellLists.change('computer', [], told) });
     const alerts = this.#dependencies.alerts;
-    if (alerts !== undefined && (await alerts.on()) !== false) {
+    if (alerts !== undefined && (await written(alerts)) !== false) {
       const answer = await alerts.set(false);
       results.push({ change: 'alerts', written: answer.outcome === 'written' || answer.outcome === 'unchanged' });
     }
     // RW14: and the computer's check of shell commands, which this setup wrote - every project's own check stays.
     const check = this.#dependencies.check;
-    if (check !== undefined && (await check.on()) !== false) {
+    if (check !== undefined && (await written(check)) !== false) {
       const answer = await check.set(false);
       results.push({ change: 'check', written: answer.outcome === 'written' || answer.outcome === 'unchanged' });
     }
@@ -271,4 +294,9 @@ function refusal(choices: EverywhereChoices, blocked: readonly string[] | 'unrea
   const already = choices.tell.find((pattern) => blocked.includes(computerForm(pattern)) && !unblock.map(computerForm).includes(computerForm(pattern)));
   if (already !== undefined) return `"${already}" is blocked on this computer already.`;
   return undefined;
+}
+
+/** Whether the file holds one of the computer's hooks, whatever it runs: Uninstall takes out a hook whose copy is gone too. */
+function written(hook: ComputerSwitch | undefined): Promise<boolean | 'unreadable'> | undefined {
+  return hook === undefined ? undefined : (hook.written?.() ?? hook.on());
 }

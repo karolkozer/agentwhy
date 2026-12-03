@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PluginPresence } from '../../../../src/adapter/claude-code/settings/plugin-state.ts';
+import { approvedCodexEntries } from '../../../../src/adapter/codex/settings/codex-hooks.ts';
+import { approvalKey, entryHash } from '../../../../src/adapter/codex/settings/hook-approval.ts';
 import { NodeFileSystem } from '../../../../src/infrastructure/node-file-system.ts';
+import { copyCommand } from '../../../../src/shared/agentwhy-copy.ts';
 import { tellListPaths, TellLists, writtenTellList } from '../../../../src/report/private-files/tell-lists.ts';
 import { Everywhere } from '../../../../src/report/start/onboarding/everywhere.ts';
 import { everywhereOf } from '../../../../src/report/start/onboarding/onboarding-view.ts';
@@ -19,7 +22,7 @@ import { writeSession } from '../../../helpers/synthetic-session.ts';
 
 const files = new NodeFileSystem();
 
-function everywhereIn(home: string, world: { readonly codex?: boolean; readonly outcome?: SetupOutcome } = {}) {
+function everywhereIn(home: string, world: { readonly codex?: boolean; readonly outcome?: SetupOutcome; readonly copyNode?: string } = {}) {
   const asked: GlobalSetupOptions[] = [];
   const protect: GlobalProtection = {
     run: async (options) => {
@@ -29,7 +32,10 @@ function everywhereIn(home: string, world: { readonly codex?: boolean; readonly 
     list: async () => assert.fail('the page lists nothing through the command line\'s words'),
   };
   const tellLists = new TellLists({ files, writer: files, paths: tellListPaths(home, join(home, 'no-project')) });
-  const everywhere = new Everywhere({ files, home, platform: 'darwin', tellLists, protect, codexOnThisComputer: async () => world.codex ?? false });
+  const everywhere = new Everywhere({
+    files, home, platform: 'darwin', tellLists, protect, codexOnThisComputer: async () => world.codex ?? false,
+    ...(world.copyNode === undefined ? {} : { copyNode: async () => world.copyNode }),
+  });
   return { everywhere, asked };
 }
 
@@ -57,6 +63,8 @@ test('what the path starts from: GD14\'s rows as this computer holds them, the r
     ['**/ledger.csv', true, 'block'],
     ['azure', false, '-'], ['gcloud', false, '-'], ['github', false, '-'], ['git-credentials', false, '-'],
     ['gnupg', false, '-'], ['docker', false, '-'], ['netrc', false, '-'],
+    ['npm', false, '-'], ['pypi', false, '-'], ['cargo', false, '-'], ['cargo-old', false, '-'], ['rubygems', false, '-'], ['vault', false, '-'],
+    ['codex-login', false, '-'], ['claude-login', false, '-'], ['opencode', false, '-'], ['zsh-history', false, '-'], ['bash-history', false, '-'], ['zsh-sessions', false, '-'],
   ], 'what holds something or is here first, then the person\'s own, then what is folded');
   assert.equal(view.rows.find((row) => row.pattern === '**/ledger.csv')?.path, 'ledger.csv');
   // a-file-in-its-place IPD1: `.ssh` is held by the anchored form an older release wrote - the same row, known as stale.
@@ -313,6 +321,20 @@ test('RW14: Uninstall takes the computer’s check of shell commands out too', a
   assert.deepEqual(set, [false]);
 });
 
+// The final review's I1: a hook whose copy is gone reads off on its switch, but Uninstall takes it out all the same - by what the
+// file holds, not by whether it runs.
+test('WR10: Uninstall takes out the computer’s alerts and check whose copy is gone', async (t) => {
+  const home = await writeSession(t, { '.claude/settings.json': settingsWith([]) });
+  const set: string[] = [];
+  const tellLists = new TellLists({ files, writer: files, paths: tellListPaths(home, join(home, 'no-project')) });
+  const protect: GlobalProtection = { run: async () => assert.fail('no rule of agentwhy’s is there'), list: async () => assert.fail('nothing listed') };
+  const gone = (name: string) => ({ on: async () => false, written: async () => true, set: async (on: boolean) => { set.push(`${name} ${on}`); return { outcome: 'written' as const, output: '' }; } });
+  const everywhere = new Everywhere({ files, home, platform: 'darwin', tellLists, protect, codexOnThisComputer: async () => false, alerts: gone('alerts'), check: gone('check') });
+  assert.deepEqual(await everywhere.protect({ block: [], tell: [], uninstall: true }), { outcome: 'finished', results: [{ change: 'alerts', written: true }, { change: 'check', written: true }] });
+  assert.deepEqual(set, ['alerts false', 'check false']);
+  assert.equal(await everywhere.setUp(), true, 'a computer whose alerts are written is set up');
+});
+
 test('GD24: Uninstall with nothing there takes nothing out, and an unreadable file is not guessed past', async (t) => {
   const empty = everywhereIn(await writeSession(t, { '.claude/settings.json': settingsWith([]) }));
   assert.deepEqual(await empty.everywhere.protect({ block: [], tell: [], uninstall: true }), { outcome: 'finished', results: [] });
@@ -358,5 +380,42 @@ test('RO9: a finished answer says where the phrase is answered on this computer'
   const inPlugin = await everywhereIn(bare).everywhere.protect({ block: [], tell: [], finish: true }, true);
   assert.deepEqual(inPlugin.outcome === 'finished' ? inPlugin.openFromChat : undefined, { claudeCode: true, codex: false });
   const row = await everywhereIn(home).everywhere.protect({ block: ['**/.aws/**'], tell: [] });
-  assert.ok(row.outcome === 'finished' && !('openFromChat' in row), 'a Settings row is no finish');
+  assert.ok(row.outcome === 'finished' && !('openFromChat' in row) && !('updateFromChat' in row), 'a Settings row is no finish');
+});
+
+// `2026-11-25-update-agentwhy-from-the-chat.md` UF9, UFD10: on the computer's own page the phrase is answered with directions and no
+// new version, so the computer's Done is handed nothing to name it by - whatever copy runs there.
+test('UF9: a finished answer on this computer says nothing of update agentwhy', async (t) => {
+  const watching = (command: string) => JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command }] }] } });
+  const knows = await writeSession(t, { '.claude/settings.json': watching('npx @agentwhy/cli@0.11.0 watch --everywhere') });
+  const answer = await everywhereIn(knows).everywhere.protect({ block: [], tell: [], finish: true });
+  assert.ok(answer.outcome === 'finished' && !('updateFromChat' in answer));
+  assert.deepEqual(answer.outcome === 'finished' ? answer.openFromChat : undefined, { claudeCode: true, codex: false }, 'open agentwhy is');
+  const inPlugin = await everywhereIn(await writeSession(t, {})).everywhere.protect({ block: [], tell: [], finish: true }, true);
+  assert.ok(inPlugin.outcome === 'finished' && !('updateFromChat' in inPlugin), 'the plugin\'s own run too');
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR10: the onboarding's Done names Codex as on only where the copy its check runs is there and
+// runs this run's Node - approved or not.
+test('Codex is said to be on only where the copy its check runs is there, with this run\'s Node', async (t) => {
+  const node = 'node-bin/node';
+  const script = '.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js';
+  const doneWith = async (held: Record<string, string>, runNode: (home: string) => string) => {
+    const home = await writeSession(t, held);
+    const copy = copyCommand(join(home, node), join(home, script));
+    const hooks = { hooks: {
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${copy} refuse --codex`, timeout: 30 }] }],
+      Stop: [{ hooks: [{ type: 'command', command: `${copy} codex-stop --codex`, timeout: 30 }] }],
+    } };
+    const path = join(home, '.codex', 'hooks.json');
+    await mkdir(join(home, '.codex'), { recursive: true });
+    await writeFile(path, JSON.stringify(hooks));
+    await writeFile(join(home, '.codex', 'config.toml'), approvedCodexEntries(hooks).map((entry) => `[hooks.state."${approvalKey(path, entry)}"]\ntrusted_hash = "${entryHash(entry) ?? ''}"\n`).join('\n'));
+    const answer = await everywhereIn(home, { codex: true, copyNode: runNode(home) }).everywhere.protect({ block: ['**/.aws/**'], tell: [] });
+    return answer.outcome === 'finished' ? answer.codex : 'refused';
+  };
+  const ours = (home: string) => join(home, node);
+  assert.equal(await doneWith({ [node]: '', [script]: '' }, ours), 'on');
+  assert.equal(await doneWith({ [node]: '' }, ours), 'off', 'its script is gone');
+  assert.equal(await doneWith({ [node]: '', [script]: '' }, () => '/usr/local/bin/node'), 'off', 'a Node this run would not write');
 });

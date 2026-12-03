@@ -298,12 +298,53 @@ export const ASSUMPTIONS: readonly Assumption[] = [
     status: 'unverified',
     evidence:
       'One tester\'s transcript of Claude Code 2.1.295 in the Claude desktop app on Windows 11 (2026-10-12, contract v16), read by key names alone: 8 PowerShell calls, the one whose input was listed carrying exactly those three keys. Not in the corpus; what its result holds, and whether a PreToolUse hook is handed it, are unmeasured (`2026-10-12-powershell-on-windows.md` PWB1, PWB2)',
-  },  {
+  },
+  {
     id: 'reply-model',
     statement:
       "Every assistant line names the model its reply came from in its message's `model`: a model id, or `<synthetic>` on a line Claude Code wrote itself. A subagent's lines name the subagent's own model.",
     status: 'verified',
     evidence:
       '2026-11-15, contract v18, over 387 main and 186 subagent transcripts, counted as values: a string on every assistant line, `<synthetic>` on 63, an id on the rest; 18 subagent transcripts and 14 main ones name more than one value. Where the Agent call asked for a model (`opus` 20, `sonnet` 9 of 187 calls), 24 of the 25 joined subagents name an id of that family and the 25th only `<synthetic>` - so the field says what ran, which the agent\'s own words about itself do not (`2026-11-15-which-model-it-ran-on.md` MRB1)',
+  },
+  {
+    id: 'project-commands',
+    statement:
+      "A project's `.claude/settings.json` and a committed `.claude/settings.local.json` make Claude Code run their hooks and their `statusLine` command, and `.mcp.json`'s `mcpServers` start from `command` and `args`: in the terminal once the folder is trusted - `SessionStart` with no matcher and the status line at once, `UserPromptSubmit` at a message, `PreToolUse` before a call its matcher covers, `Stop` when a turn ends - and a server once the person agrees, or at once where either settings file sets `enableAllProjectMcpServers` to true or names it in `enabledMcpjsonServers`. With `claude -p` every one of them runs with no question asked.",
+    status: 'verified',
+    evidence:
+      'Claude Code 2.1.308 on macOS, 2026-11-28, on fictional clones, each command writing one word to a marker file (`2026-11-28-a-cloned-repos-hooks.md` CRB1-CRB6). Documented only, and said as not measured where read: every other hook event, a `SessionStart` matcher other than `startup`, a hook whose type is not `command`, a remote server (`url`, `headers`) and `disabledMcpjsonServers`. No transcript field is read for it; CONTRACT_VERSION stays 18',
+  },
+  {
+    id: 'web-step-tools',
+    statement:
+      "`WebFetch` reads the page its input's `url` names and `WebSearch` searches the web with no address; a `Bash` or `PowerShell` line running curl, wget, HTTPie or xh on an http(s) address off this machine fetches that page.",
+    status: 'verified',
+    evidence:
+      '2026-11-28, contract v19: 828 `WebFetch` and 442 `WebSearch` calls and 443 shell fetches of an address off the machine in 1 150 of the maintainer\'s transcripts (`2026-11-28-an-install-after-a-page.md` IAB9), counted by name; a helper\'s `WebFetch` read a local HTTPS page in 2 of 3 probe runs, its result holding the page\'s install line (IAB10); a `curl` of a local page, 5 of 5, its `Bash` result holding the page whole (IAB2). What `WebSearch`\'s result holds is not measured',
+  },
+  {
+    id: 'web-mcp-tools',
+    statement:
+      "The built-in browser's and Claude in Chrome's `navigate` (its `url`), `get_page_text` and `read_page` read a web page; no other MCP tool is taken to.",
+    status: 'verified',
+    evidence:
+      '2026-11-28, contract v19, over 1 150 transcripts in the measured sessions, counts and key names alone: `Claude_Browser` `navigate` 721 calls with `url` on all, `get_page_text` 67, `read_page` 14; `claude-in-chrome` `navigate` 43 with `url` on all, `get_page_text` 13, `read_page` 11; most results over 200 characters (IAB13)',
+  },
+  {
+    id: 'shell-exit-line',
+    statement:
+      'A shell command that ran and ended with a non-zero code has its result marked `is_error` and opening `Exit code N`; a call Claude Code\'s permission check or a hook stopped is marked `is_error` without that line.',
+    status: 'verified',
+    evidence:
+      '2026-11-28, contract v19, Claude Code 2.1.308, a fictional project with a failing install, 3 runs: 4 of 4 calls that ran and ended with an exit code opened so (3 `npm install`s ending `E404`), and 0 of 13 the permission check or a hook stopped; the 11 calls that ended well carried no mark (`2026-11-28-an-install-after-a-page.md` IAB11). Not in the committed corpus',
+  },
+  {
+    id: 'shell-background',
+    statement:
+      'A `Bash` call whose input holds `run_in_background: true` runs in the background: its result says only that the command started, never how it ended.',
+    status: 'verified',
+    evidence:
+      '2026-11-29, contract v19 as amended before release, over 1 226 transcripts in the measured sessions, counts and key names alone: 256 of 31 628 `Bash` calls held the key set to `true`; 251 of their results carried no error mark and opened with the runtime\'s line that the command runs in the background with an id, and 5 were the permission check\'s stops (`2026-11-28-an-install-after-a-page.md` B17). Not in the committed corpus',
   },
 ];

@@ -23,6 +23,7 @@ import {
 } from '../../helpers/codex-session.ts';
 import { memoryStore } from '../../helpers/memory-alert-store.ts';
 import { CANARY, jsonl, writeSession } from '../../helpers/synthetic-session.ts';
+import { fixedInvocation } from '../../helpers/fixed-invocation.ts';
 
 // `2026-10-02-codex-says-it-too.md` CX1-CX7: Codex's Stop hook says what `watch` says for Claude Code. The value is
 // invented and assembled at run time; it and the canary reach nothing the hook returns.
@@ -80,7 +81,7 @@ function codexWatch(text: string, store: AlertStore = memoryStore(), locale = 'p
     store,
     preferencesPath: '/nowhere/notices.json',
     locale,
-    invocation: { find: async () => 'agentwhy', version: async () => undefined },
+    invocation: fixedInvocation('agentwhy'),
     turnFormat: codexTurnFormat(files, new CodexTurnRefusals(files), home),
   });
 }
@@ -394,7 +395,7 @@ test('HR4: a tracked file a Codex helper read is said at the end of the main thr
       store: memoryStore(),
       preferencesPath: '/nowhere/notices.json',
       locale: 'en_GB.UTF-8',
-      invocation: { find: async () => 'agentwhy', version: async () => undefined },
+      invocation: fixedInvocation('agentwhy'),
       turnFormat: codexTurnFormat(files, new CodexTurnRefusals(files), '/Users/someone'),
       tell: { pathsFor: () => ({ shared: join(project, 'agentwhy.json'), local: join(project, 'none.json'), computer: join(project, 'none.json') }) },
     });

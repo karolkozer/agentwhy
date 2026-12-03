@@ -243,7 +243,7 @@ function reportRunning(records: SessionRecords, results: ReadonlyMap<ToolUseId, 
  * gap. Found by a review: any word holding agentwhy passed, so another script's missing result was dropped too. Words
  * are split where a shell splits them, on a space or a tab: a line break passed for one, and so did a second command.
  */
-const AGENTWHY_REPORT = new RegExp(`^[ \\t]*(?:${PLAIN_INVOCATION_SOURCE})${WORD_BREAK}report(?:${WORD_BREAK}[\\w@%+=:,./~-]+)*[ \\t]*$`);
+const AGENTWHY_REPORT = new RegExp(`^[ \\t]*(?:${PLAIN_INVOCATION_SOURCE})${WORD_BREAK}report(?:${WORD_BREAK}[\\w@%+=:,./~-]+)*[ \\t]*$`, 'u');
 
 /**
  * `agentwhy start` opening one session's report, with flags and plain values only, as `AGENTWHY_REPORT` reads `report`:
@@ -253,6 +253,7 @@ const AGENTWHY_REPORT = new RegExp(`^[ \\t]*(?:${PLAIN_INVOCATION_SOURCE})${WORD
  */
 const OPENS_ONE_SESSION = new RegExp(
   `^[ \\t]*(?:${PLAIN_INVOCATION_SOURCE})${WORD_BREAK}start(?:${WORD_BREAK}[\\w@%+=:,./~-]+)*${WORD_BREAK}--session(?:${WORD_BREAK}[\\w@%+=:,./~-]+)+[ \\t]*$`,
+  'u',
 );
 
 /**
@@ -320,6 +321,8 @@ function toEvent(call: CallRecord, results: readonly ResultRecord[], sessionGaps
     toolKnown: call.toolKnown,
     ...(call.mcp === undefined ? {} : { mcp: call.mcp }),
     ...(call.description === undefined ? {} : { description: call.description }),
+    ...(call.web === undefined ? {} : { web: call.web }),
+    ...(call.background === true ? { background: true as const } : {}),
     ...(call.printsMatches === true ? { printsMatches: true as const } : {}),
     ...(call.written === undefined ? {} : { written: call.written }),
     ...(call.removed === undefined ? {} : { removed: call.removed }),
@@ -356,7 +359,9 @@ function unnamedReadGaps(events: readonly ToolEvent[], gaps: readonly Gap[]): Ga
   const told = new Set(gaps.flatMap((gap) => (gap.kind === 'capability-absent' && gap.eventId !== undefined ? [gap.eventId] : [])));
   return events.filter((event) => {
     const [only, ...more] = event.commands;
-    if (only === undefined || more.length > 0 || told.has(event.id) || event.result?.stage !== 'model' || !outputShowsReach(event)) return false;
+    // A further line a line hands a shell stands beside it (`linesReadFor`), and answers nothing of what the line itself printed.
+    const further = new Set(more.length === 0 || only === undefined ? [] : linesReadFor(only));
+    if (only === undefined || more.some((line) => !further.has(line)) || told.has(event.id) || event.result?.stage !== 'model' || !outputShowsReach(event)) return false;
     const texts = stringsIn(event.result.content);
     return printsUnnamedFiles(only, event.result.printedText === undefined ? texts : [...texts, event.result.printedText]);
   }).map((event): Gap => ({ kind: 'capability-absent', question: 'access', agentId: event.agentId, eventId: event.id }));
@@ -405,6 +410,7 @@ function toResult(result: ResultRecord): EventResult {
     ...(result.cellText === undefined ? {} : { cellText: result.cellText }),
     ...(result.keysHidden === true ? { keysHidden: true } : {}),
     ...(result.keyWrite === undefined ? {} : { keyWrite: result.keyWrite }),
+    ...(result.failed === undefined ? {} : { failed: result.failed }),
     ...(result.denial === undefined ? {} : { denialKind: result.denial.kind }),
     // WS2: who refused, only where the adapter recognised the marker - an unknown one names nobody.
     ...(result.denial?.recognised === true ? { refusedBy: result.denial.source } : {}),

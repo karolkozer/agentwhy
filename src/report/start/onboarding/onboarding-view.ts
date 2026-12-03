@@ -79,6 +79,8 @@ export interface EverywhereRow {
   readonly present: boolean;
   /** What the computer does with it already. Such a row is drawn as it is, and is not chosen again here. */
   readonly now?: 'block' | 'tell';
+  /** HF4: where the row starts when nothing holds it yet - Track; absent, Block. */
+  readonly starts?: 'tell';
   /**
    * IPD1: what holds it is the anchored form an older release wrote (`**\/.ssh/**`), which Claude Code applies only inside
    * the folder it works in (IPB4) - the row is the same row, and Settings offers to bring it along.
@@ -236,11 +238,11 @@ export function everywhereOf(everywhere: IndexEverywhere): OnboardingEverywhere 
   const blocked = everywhere.blocked === 'unreadable' ? [] : everywhere.blocked;
   const told = everywhere.told === 'unreadable' ? [] : everywhere.told;
   const now = (pattern: string): 'block' | 'tell' | undefined => (blocked.includes(pattern) ? 'block' : told.includes(pattern) ? 'tell' : undefined);
-  const named = everywhere.rows.map(({ id, path, pattern, legacy, present }): EverywhereRow => {
+  const named = everywhere.rows.map(({ id, path, pattern, legacy, present, starts }): EverywhereRow => {
     const held = now(pattern);
     // IPD1: a row an older release wrote anchored is still this row - held, and known to be in the old form.
     const before = held === undefined && legacy !== undefined ? now(legacy) : undefined;
-    return { id, path, pattern, present, ...(held === undefined ? {} : { now: held }), ...(before === undefined ? {} : { now: before, stale: true as const }) };
+    return { id, path, pattern, present, ...(starts === undefined ? {} : { starts }), ...(held === undefined ? {} : { now: held }), ...(before === undefined ? {} : { now: before, stale: true as const }) };
   });
   const offered = new Set(everywhere.rows.flatMap((row) => [row.pattern, ...(row.legacy === undefined ? [] : [row.legacy])]));
   const own = [...new Set([...blocked, ...told])].filter((pattern) => !offered.has(pattern))

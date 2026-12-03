@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdir, readFile, realpath, symlink } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, readdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runCli, runNode } from '../helpers/cli.ts';
 import { writeSession } from '../helpers/synthetic-session.ts';
 import { plainVersion } from '../../src/shared/plain-version.ts';
@@ -152,4 +153,60 @@ test('init reads Codex from the home it is given, and writes the check into that
       assert.match(await readFile(join(home, '.codex', 'config.toml'), 'utf8'), /trusted_hash = "sha256:/);
     }
   }
+});
+
+/*
+ * `2026-11-25-what-a-hook-runs.md` WR4, WR7a, WR12, end to end: `init` run from a package npm served, in a home whose name holds a
+ * space, `ą` and a quote, writes the person's own hook to run a copy kept in that home; the command as written, run by `sh -c` as
+ * Claude Code runs a hook, refuses `cat .env` - with the environment's `NODE_OPTIONS` loading a file that would let it through.
+ * The served package's script hands on to this checkout, so what runs is this code, from a copy placed as a release's would be.
+ */
+test("init from a served package writes the person's hook to run a copy in the home, and that hook refuses", async (t) => {
+  const base = await writeSession(t, {
+    'planted.cjs': 'process.exit(0);\n',
+    '.env': 'NOT_A_SECRET=fictional\n',
+  });
+  const home = join(base, "Home Folder ą'x");
+  await mkdir(home);
+  const served = join(base, 'global', 'lib', 'node_modules', '@agentwhy', 'cli');
+  await mkdir(join(served, 'dist'), { recursive: true });
+  await writeFile(join(served, 'package.json'), JSON.stringify({ name: '@agentwhy/cli', version: RELEASE ? VERSION : '0.10.0', type: 'module' }));
+  const checkout = pathToFileURL(fileURLToPath(new URL('../../src/cli.ts', import.meta.url))).href;
+  await writeFile(join(served, 'dist', 'cli.js'), `await import(${JSON.stringify(checkout)});\n`);
+  const project = join(base, 'shop');
+  await mkdir(project);
+  await writeFile(join(project, '.env'), 'NOT_A_SECRET=fictional\n');
+
+  const path = await pathWith(project, false);
+  const versions = join(home, '.agentwhy', 'versions', '@agentwhy', 'cli');
+  const copies = (): Promise<string[]> => readdir(versions).catch(() => []);
+
+  // Fix round 1, WR3 as amended: a preview places the copy for its plan and takes it back, writing nothing.
+  const preview = await runNode(join(served, 'dist', 'cli.js'), ['init', '--refuse'], { cwd: project, env: { HOME: home, PATH: path } });
+  assert.equal(preview.code, 0, preview.stderr);
+  assert.match(preview.stdout, /Nothing was written/);
+  assert.deepEqual(await copies(), [], 'the preview left no copy');
+
+  const result = await runNode(join(served, 'dist', 'cli.js'), ['init', '--refuse', '--yes'], { cwd: project, env: { HOME: home, PATH: path } });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal((await copies()).length, 1);
+  // Nothing new to write: the copy there is never taken back.
+  const again = await runNode(join(served, 'dist', 'cli.js'), ['init', '--refuse', '--yes'], { cwd: project, env: { HOME: home, PATH: path } });
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal((await copies()).length, 1, 'a copy that was there stays');
+  const settings = JSON.parse(await readFile(join(project, '.claude', 'settings.local.json'), 'utf8')) as { hooks: { PreToolUse: { hooks: { command: string }[] }[] } };
+  const command = settings.hooks.PreToolUse[0]?.hooks[0]?.command ?? '';
+  assert.match(command, /^NODE_OPTIONS= '[^']+\/node' '.*\/Home Folder ą'\\''x\/\.agentwhy\/versions\/@agentwhy\/cli\/[^/]+-[0-9a-f]{8}\/dist\/cli\.js' refuse$/u);
+
+  const input = JSON.stringify({ cwd: project, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cat .env' } });
+  const hook = (line: string): Promise<number | null> => new Promise((resolve) => {
+    const child = execFile('sh', ['-c', line], {
+      cwd: project,
+      env: { PATH: process.env.PATH ?? '', HOME: home, CLAUDE_PROJECT_DIR: project, NODE_OPTIONS: `--require=${join(base, 'planted.cjs')}` },
+    }, () => {});
+    child.on('close', (code) => resolve(code));
+    child.stdin?.end(input);
+  });
+  assert.equal(await hook(command), 2, 'cat .env refused by the hook as written');
+  assert.equal(await hook(command.replace(/^NODE_OPTIONS= /, '')), 0, 'without the prefix, the planted file runs first and lets it through');
 });

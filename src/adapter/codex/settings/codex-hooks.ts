@@ -1,5 +1,6 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
+import { copyHead } from '../../../shared/agentwhy-copy.ts';
 import { isJsonObject, type JsonObject } from '../../../shared/json.ts';
 import { HOOK_HASH, POST_TOOL_USE, PRE_TOOL_USE, PROJECT_HOOKS, USER_HOOKS } from '../contract/hooks.ts';
 import type { HookEvent, PlacedEntry } from './hook-approval.ts';
@@ -59,6 +60,35 @@ export function codexKeySwapIn(file: JsonObject): string | undefined {
 /** The command agentwhy's Codex hook runs in this file, where it runs one. */
 export function codexRefuseIn(file: JsonObject): string | undefined {
   return commandsOf(file, PRE_TOOL_USE.event).find((command) => RUNS_CODEX_REFUSE.test(command));
+}
+
+/**
+ * `2026-11-26-a-check-that-names-no-agentwhy.md` NA1: the invocation agentwhy's Codex check runs, as written. A copy's command
+ * (`2026-11-25-what-a-hook-runs.md` WR7a) is read up to its quoted script, so a home whose name holds ` refuse --codex` is never
+ * cut inside its path; any other form as NA1 reads it.
+ */
+export function codexInvocationIn(file: JsonObject): string | undefined {
+  const command = codexRefuseIn(file);
+  return command === undefined ? undefined : invocationBefore(command, 'refuse', true);
+}
+
+/** CH2, AO9: the invocation the switch's Codex hook runs, as written - a copy's up to its quoted script (WR7a). */
+export function codexKeySwapInvocationIn(file: JsonObject): string | undefined {
+  const command = codexKeySwapIn(file);
+  return command === undefined ? undefined : invocationBefore(command, 'hide-keys', false);
+}
+
+/**
+ * The words before `<subcommand> --codex` in an agentwhy command: a copy's invocation where the command starts with one and the
+ * subcommand follows its script straight after, else the words before the first `<subcommand> --codex`, as NA1 reads them.
+ * `semicolon`: the refusal's command may end there, with PW9's `; exit $LASTEXITCODE`.
+ */
+function invocationBefore(command: string, subcommand: string, semicolon: boolean): string | undefined {
+  const or = semicolon ? '|;' : '';
+  const copied = copyHead(command);
+  if (copied !== undefined) return new RegExp(`^[ \\t]+${subcommand}[ \\t]+--codex(?:[ \\t]${or}|$)`).test(copied.rest) ? copied.invocation : undefined;
+  const invoke = new RegExp(`^(.*?)\\s+${subcommand}\\s+--codex(?:\\s${or}|$)`).exec(command)?.[1]?.trim();
+  return invoke === undefined || invoke === '' ? undefined : invoke;
 }
 
 export function codexStopIn(file: JsonObject): string | undefined {

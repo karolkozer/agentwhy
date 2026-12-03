@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { isPlainInvocation } from '../../src/shared/plain-invocation.ts';
+import { copyCommand, copyOf } from '../../src/shared/agentwhy-copy.ts';
+import { isPlainInvocation, isRepeatable } from '../../src/shared/plain-invocation.ts';
+import { COPY, FOLDER, HOME, NODE, NOT_A_COPY, SCRIPT } from '../helpers/agentwhy-copy.ts';
 
 // `a-hook-runs-what-you-ran` J4: every way agentwhy writes or finds itself, and a hook written before the rename.
 test('agentwhy, an absolute path to it, npx before a name it publishes, and node before an absolute path are plain', () => {
@@ -95,4 +97,46 @@ test('an absolute path under /proc or /dev, or one that climbs with . or .., is 
   assert.equal(isPlainInvocation('node /Users/someone/.npm-global/lib/node_modules/@agentwhy/cli/dist/cli.js'), true);
   assert.equal(isPlainInvocation('/Users/someone/.local/bin/agentwhy'), true);
   assert.equal(isPlainInvocation('/opt/.../agentwhy'), true, 'three dots is a name, not a way up');
+});
+
+/*
+ * `2026-11-25-what-a-hook-runs.md` WR7a, WR12: the copy's command - `NODE_OPTIONS=` cleared, both paths quoted - is plain,
+ * and nothing wider is: `watchInvocation` hands a plain form to the AI (R18), and `correlate.ts` reads by the same source.
+ */
+test("J4 takes the copy's command exactly where copyOf reads it", () => {
+  const elsewhere = copyCommand(NODE, '/tmp/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js');
+  const plainHome = copyCommand('/usr/local/bin/node', '/Users/someone/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js');
+  for (const invocation of [COPY, elsewhere, plainHome]) {
+    assert.notEqual(copyOf(invocation), undefined, invocation);
+    assert.equal(isPlainInvocation(invocation), true, invocation);
+  }
+  for (const invocation of NOT_A_COPY) {
+    assert.equal(isPlainInvocation(invocation), copyOf(invocation) !== undefined, JSON.stringify(invocation));
+    assert.equal(isPlainInvocation(invocation), false, JSON.stringify(invocation));
+  }
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR5: what is repeated into the person's own file, or handed to the agent - `agentwhy`, the
+// pinned `npx` form, or a copy kept in the person's own home. J4 alone takes a copy under any folder and any Node.
+test('only agentwhy, the pinned npx form and a copy in the person\'s own home are repeated', () => {
+  for (const invocation of ['agentwhy', 'npx @agentwhy/cli@0.11.0', 'npx -y @agentwhy/cli@0.11.0', 'npx --yes @agentwhy/cli@0.3.0', COPY]) {
+    assert.equal(isRepeatable(invocation, HOME), true, invocation);
+  }
+  for (const invocation of [
+    copyCommand(NODE, `/tmp/.agentwhy/versions/@agentwhy/cli/${FOLDER}/dist/cli.js`),
+    copyCommand(NODE, `/Users/someone/.agentwhy/versions/@agentwhy/cli/${FOLDER}/dist/cli.js`),
+    copyCommand('/tmp/x', SCRIPT),
+    'npx @agentwhy/cli',
+    'npx @agentwhy/cli@latest',
+    'npx @agentwhy/cli@0.3.0-beta.1',
+    'npx agentwhy@0.11.0',
+    '/usr/local/bin/agentwhy',
+    'node /opt/agentwhy/dist/cli.js',
+    'node /tmp/agentwhy/dist/cli.js',
+    ...NOT_A_COPY,
+  ]) {
+    assert.equal(isPlainInvocation(invocation) && isRepeatable(invocation, HOME), false, invocation);
+    assert.equal(isRepeatable(invocation, HOME), false, invocation);
+  }
+  assert.equal(isRepeatable(COPY, '/Users/someone'), false, 'another home\'s copy');
 });

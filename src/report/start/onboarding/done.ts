@@ -35,7 +35,7 @@ export function doneScreen(done: OnboardingDone, links: AppLinks): string {
     '<p class="ob-summary"><span class="ob-summary-tick" data-ob-summary-tick aria-hidden="true">✓</span> ' +
     inLanguages(() => '<span data-ob-summary></span>') + ' · <a class="ob-link" href="' + links.settings + '">' +
     inLanguages((t) => t('ob.summary.change')) + '</a></p>' +
-    comeBackLine() +
+    comeBackLine({ update: true }) +
     '<p class="ob-unrecorded" data-ob-unrecorded hidden>' + inLanguages((t) => t('ob.unrecorded')) + '</p>' +
     sourceLine() +
     '</section>';
@@ -58,11 +58,33 @@ export function sourceLine(): string {
 /**
  * `2026-11-24-open-agentwhy-from-the-chat.md` RO9: how the person comes back once this page is closed - in the one way
  * Finish's answer says works (RO7), filled by the page's script. Until then, and where nothing is known, the terminal alone.
+ * `2026-11-25-update-agentwhy-from-the-chat.md` UF9: with `update`, the project's Done, each AI's line again with *update
+ * agentwhy* in the same sentence (`data-ob-back-update`), drawn instead where that phrase is answered by the same AIs
+ * (`COME_BACK_JS`). The terminal's line has none: `npx @agentwhy/cli` opens the newest release already. The computer's Done passes
+ * none - there the phrase reaches no new version (UFD10).
  */
-export function comeBackLine(): string {
-  return (['both', 'claude', 'codex', 'none'] as const).map((kind) =>
-    '<p class="ob-back" data-ob-back="' + kind + '"' + (kind === 'none' ? '' : ' hidden') + '>' + inLanguages((t) => t('ob.done.back.' + kind)) + '</p>').join('');
+export function comeBackLine({ update }: { readonly update: boolean }): string {
+  const line = (kind: string, update: boolean): string => '<p class="ob-back" data-ob-back="' + kind + '"' + (update ? ' data-ob-back-update' : '') +
+    (kind === 'none' ? '' : ' hidden') + '>' + inLanguages((t) => t('ob.done.back.' + kind + (update ? '.update' : ''))) + '</p>';
+  return (['both', 'claude', 'codex'] as const).map((kind) => line(kind, false) + (update ? line(kind, true) : '')).join('') + line('none', false);
 }
+
+/**
+ * RO9, UF9: the page's script that draws `comeBackLine` from Finish's answer - the AIs that answer *open agentwhy* (`open`), and
+ * the one sentence that names *update agentwhy* too only where `update` is the same AIs. Where the two differ, or `update` was
+ * not read, *open agentwhy*'s line alone: a page never names a phrase for an AI that does not answer it. Run inside the
+ * onboarding's script, where `root` is the page's `[data-ob]`.
+ */
+export const COME_BACK_JS = String.raw`
+  const backKind = (here) => (here && here.claudeCode ? (here.codex ? 'both' : 'claude') : here && here.codex ? 'codex' : 'none');
+  const comeBack = (screen, open, update) => {
+    const kind = backKind(open);
+    const updates = kind !== 'none' && backKind(update) === kind;
+    root.querySelectorAll('[data-ob-screen="' + screen + '"] [data-ob-back]').forEach((line) => {
+      line.hidden = line.dataset.obBack !== kind || line.hasAttribute('data-ob-back-update') !== updates;
+    });
+  };
+`;
 
 /** W17: the mint ✓, its glow, its ripples and the confetti - for a Done with nothing left to do. */
 export function tickMark(): string {

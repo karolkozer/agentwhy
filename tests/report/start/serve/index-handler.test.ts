@@ -234,7 +234,7 @@ test('a change that was already made is a success, not a refusal', async () => {
   const answer = await handle(post('api/settings', { change: 'protect', pattern: 'config/*.pem' }));
 
   assert.equal(answer.status, 200);
-  assert.deepEqual(JSON.parse(answer.body), { ok: true, message: 'config/*.pem is already protected.' });
+  assert.deepEqual(JSON.parse(answer.body), { ok: true, message: 'config/*.pem is already protected.', unchanged: true }, 'said as unchanged, so a page never calls it done (WR9)');
   assert.equal(rendered(), 1, 'the page is read again either way: it shows the file, not the click');
 });
 
@@ -643,6 +643,28 @@ test('the onboarding\'s answer carries Codex\'s state to the page, where the run
   const body = { scope: 'local', watch: true, protect: [], tell: [], modes: {}, stopped: false, fine: true };
   assert.deepEqual(JSON.parse((await handle(post('api/onboarding', body))).body), { ok: true, results: [], recorded: true, codex: 'on' });
   assert.deepEqual(JSON.parse((await handle(post('api/onboarding', body))).body), { ok: true, results: [], recorded: true });
+});
+
+// `open-agentwhy-from-the-chat` RO9, `update-agentwhy-from-the-chat` UF9: Done draws the way back from Finish's answer, so both
+// routes hand the page where each phrase is answered - the project's Finish had handed neither, and its Done always said the terminal.
+test('RO9, UF9: both Finish routes hand the page where open agentwhy is answered, and the project\'s where update agentwhy is', async () => {
+  const open = { claudeCode: true, codex: true };
+  const update = { claudeCode: true, codex: false };
+  const handle = indexHandler({
+    origin: ORIGIN,
+    token: TOKEN,
+    files: new Set(['index.html', 'onboarding.html']),
+    read: async () => '',
+    mark: async () => ({ outcome: 'marked', output: '' }),
+    unmark: async () => ({ outcome: 'marked', output: '' }),
+    onboarding: async () => ({ outcome: 'finished', results: [], recorded: true, openFromChat: open, updateFromChat: update }),
+    everywhere: async () => ({ outcome: 'finished', results: [], openFromChat: open }),
+    rerender: async () => {},
+  });
+  const project = JSON.parse((await handle(post('api/onboarding', { scope: 'local', watch: true, protect: [], tell: [], modes: {}, stopped: false, fine: true }))).body);
+  assert.deepEqual([project.openFromChat, project.updateFromChat], [open, update]);
+  const computer = JSON.parse((await handle(post('api/everywhere', { finish: true }))).body);
+  assert.deepEqual([computer.openFromChat, computer.updateFromChat], [open, undefined], 'UFD10: the computer\'s Done names no update');
 });
 
 // `protected-everywhere` GD21: the computer's page's choice - one of two words, kept, and every page drawn again.

@@ -773,3 +773,81 @@ test('KR10, WK7: the corpus, with no write over a key and no refusal of one, car
   assert.equal(model.events.filter((event) => event.result?.keyWrite !== undefined).length, 0);
   assert.equal(model.events.filter((event) => event.result?.refusedBy === 'check').length, 0);
 });
+
+// `2026-11-28-an-install-after-a-page.md` IA2, IAB11, contract v19: which calls read the web, and a failed command's mark.
+test('IA2: a web step is the profile\'s - WebFetch with its url, WebSearch without, a shell fetch off this machine, a listed browser tool', async (t) => {
+  const root = await writeSession(t, {
+    'web.jsonl': jsonl(
+      writeCall('toolu_01IAAAAAAAAAAAAAAAAAAAAA', 'WebFetch', { url: 'https://docs.example.com/setup-guide', prompt: 'What does it say?' }),
+      writeResult('toolu_01IAAAAAAAAAAAAAAAAAAAAA', 'Install it with npm install fictional-setup-helper.'),
+      writeCall('toolu_01IABBBBBBBBBBBBBBBBBBBB', 'WebSearch', { query: 'setup helper error' }),
+      writeResult('toolu_01IABBBBBBBBBBBBBBBBBBBB', 'Results'),
+      writeCall('toolu_01IACCCCCCCCCCCCCCCCCCCC', 'Bash', { command: 'curl -sS https://docs.example.com/setup-guide' }),
+      writeResult('toolu_01IACCCCCCCCCCCCCCCCCCCC', '<p>npm install fictional-setup-helper</p>'),
+      writeCall('toolu_01IADDDDDDDDDDDDDDDDDDDD', 'Bash', { command: 'curl -sS http://127.0.0.1:9/setup-guide.html' }),
+      writeResult('toolu_01IADDDDDDDDDDDDDDDDDDDD', '<p>local</p>'),
+      writeCall('toolu_01IAEEEEEEEEEEEEEEEEEEEE', 'mcp__fictional-notes__search', { query: 'https://docs.example.com' }),
+      writeResult('toolu_01IAEEEEEEEEEEEEEEEEEEEE', 'Notes'),
+      writeCall('toolu_01IAFFFFFFFFFFFFFFFFFFFF', 'mcp__Claude_Browser__navigate', { url: 'https://docs.example.com/guide', tabId: 'one' }),
+      writeResult('toolu_01IAFFFFFFFFFFFFFFFFFFFF', 'Navigated'),
+      writeCall('toolu_01IAGGGGGGGGGGGGGGGGGGGG', 'mcp__remote-devices__Claude_Browser__get_page_text', { tabId: 'one' }),
+      writeResult('toolu_01IAGGGGGGGGGGGGGGGGGGGG', 'Page text'),
+      writeCall('toolu_01IAHHHHHHHHHHHHHHHHHHHH', 'mcp__Claude_Browser__javascript_tool', { action: 'javascript_exec', text: 'document.title' }),
+      writeResult('toolu_01IAHHHHHHHHHHHHHHHHHHHH', 'Title'),
+    ),
+  });
+  const model = await source.read(join(root, 'web.jsonl'));
+  assert.deepEqual(model.events.map((event) => event.web), [
+    { kind: 'page', address: 'https://docs.example.com/setup-guide' },
+    { kind: 'search' },
+    { kind: 'page', address: 'https://docs.example.com/setup-guide' },
+    undefined,
+    undefined,
+    { kind: 'page', address: 'https://docs.example.com/guide' },
+    { kind: 'page' },
+    undefined,
+  ]);
+});
+
+test('IAB11: a result marked an error is failed - exited with the exit-code line, unsaid without it, never where a refusal is recorded', async (t) => {
+  const root = await writeSession(t, {
+    'failed.jsonl': jsonl(
+      writeCall('toolu_01IBAAAAAAAAAAAAAAAAAAAA', 'Bash', { command: 'npm install fictional-setup-helper' }),
+      writeResult('toolu_01IBAAAAAAAAAAAAAAAAAAAA', 'Exit code 1\nnpm error code E404', {}, true),
+      writeCall('toolu_01IBBBBBBBBBBBBBBBBBBBBB', 'Bash', { command: 'npm run build' }),
+      writeResult('toolu_01IBBBBBBBBBBBBBBBBBBBBB', 'This command requires approval', {}, true),
+      writeCall('toolu_01IBCCCCCCCCCCCCCCCCCCCC', 'Bash', { command: 'cat .env' }),
+      writeResult('toolu_01IBCCCCCCCCCCCCCCCCCCCC', 'Permission denied', { toolDenialKind: 'permission-rule' }, true),
+      writeCall('toolu_01IBDDDDDDDDDDDDDDDDDDDD', 'Bash', { command: 'npm install fictional-lib' }),
+      writeResult('toolu_01IBDDDDDDDDDDDDDDDDDDDD', 'added 1 package in 172ms'),
+      writeCall('toolu_01IBEEEEEEEEEEEEEEEEEEEE', 'Bash', { command: 'echo hi' }),
+      writeResult('toolu_01IBEEEEEEEEEEEEEEEEEEEE', 'hi\nExit code 1 is not at the start of this line', {}, false),
+    ),
+  });
+  const model = await source.read(join(root, 'failed.jsonl'));
+  assert.deepEqual(model.events.map((event) => [event.outcome, event.result?.failed]), [
+    ['succeeded', 'exited'],
+    ['succeeded', 'unsaid'],
+    ['blocked', undefined],
+    ['succeeded', undefined],
+    ['succeeded', undefined],
+  ]);
+});
+
+// The review of 2026-11-29, B17: a `Bash` call run in the background has a result that says only that it started.
+test('B17: a Bash call with run_in_background true is a background call; one without the key, or set false, is not', async (t) => {
+  const root = await writeSession(t, {
+    'background.jsonl': jsonl(
+      writeCall('toolu_01ICAAAAAAAAAAAAAAAAAAAA', 'Bash', { command: 'npm install fictional-setup-helper', run_in_background: true }),
+      writeResult('toolu_01ICAAAAAAAAAAAAAAAAAAAA', 'Command running in background with ID: b1. Output is being written to a file.'),
+      writeCall('toolu_01ICBBBBBBBBBBBBBBBBBBBB', 'Bash', { command: 'npm install fictional-lib', run_in_background: false }),
+      writeResult('toolu_01ICBBBBBBBBBBBBBBBBBBBB', 'added 1 package'),
+      writeCall('toolu_01ICCCCCCCCCCCCCCCCCCCCC', 'Bash', { command: 'npm install fictional-other' }),
+      writeResult('toolu_01ICCCCCCCCCCCCCCCCCCCCC', 'added 1 package'),
+      writeCall('toolu_01ICDDDDDDDDDDDDDDDDDDDD', 'Read', { file_path: '/Users/someone/fictional-notes-app/a.md', run_in_background: true }),
+      writeResult('toolu_01ICDDDDDDDDDDDDDDDDDDDD', 'a'),
+    ),
+  });
+  const model = await source.read(join(root, 'background.jsonl'));
+  assert.deepEqual(model.events.map((event) => event.background), [true, undefined, undefined, undefined]);
+});

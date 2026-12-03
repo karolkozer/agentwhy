@@ -1,8 +1,9 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
+import { copyHead, copyOf } from '../../../shared/agentwhy-copy.ts';
+import { simpleCommandsIn } from '../../../core/access/command-line.ts';
 import { isJsonObject, type JsonObject } from '../../../shared/json.ts';
-import { PACKAGE } from '../../../shared/package-name.ts';
-import { isPlainInvocation, NPX_BEFORE_NAME, VERSION } from '../../../shared/plain-invocation.ts';
+import { isPlainInvocation, isRepeatable, PINNED } from '../../../shared/plain-invocation.ts';
 import { isOlder, plainVersion } from '../../../shared/plain-version.ts';
 import { HOOK_SETTINGS, SETTINGS_FILES } from '../contract/settings.ts';
 import { POST_TOOL_USE, POST_TOOL_USE_FAILURE, PRE_TOOL_USE, STOP, SUBAGENT_STOP, USER_PROMPT_SUBMIT } from '../contract/hooks.ts';
@@ -36,12 +37,32 @@ const RUNS_AGENTWHY = /(?:(?:^|[\s/\\])agentwhy|@agentwhy[/\\])\S*\s+(watch|refu
  * the reading `2026-10-25-the-ai-changed-its-own-guard.md` OG2 asks of the text an edit took out of a settings file.
  */
 export function runsAgentwhyHook(command: string): boolean {
-  return RUNS_AGENTWHY.test(command);
+  // `2026-11-25-what-a-hook-runs.md` WR7a: a copy's command read after its script, as every other reader reads it.
+  return hookRun(command, undefined) !== undefined;
 }
+
+/**
+ * `2026-11-25-what-a-hook-runs.md` WR7a: a command that starts with the copy's invocation, split after its quoted script
+ * (`copyHead`, `agentwhy-copy.ts`). Every reader of what follows an invocation - the subcommand, `--everywhere`, `--settings`, `--policy` - reads a
+ * copy's command in `rest` alone, so a home folder whose name holds ` hide-keys`, ` watch`, ` refuse` or a flag is read as the
+ * copy's path, never as the command. What follows is read as a shell splits it, on a space or a tab alone: a copy followed
+ * by anything else - a non-breaking space, a line break, more letters of the script's word - runs no hook of agentwhy's.
+ */
+const copyRun = copyHead;
+
+/** What a flag is looked for in: what follows a copy's script, or the whole of any other command. */
+function flagsOf(command: string): string {
+  return copyRun(command)?.rest ?? command;
+}
+
+/** The word straight after the invocation, where the command is a copy's: after a space or a tab, up to the next or the end. */
+const NEXT_WORD = /^[ \t]+([^ \t]+)$|^[ \t]+([^ \t]+)[ \t]/;
 
 /** Which hook a command runs, if it runs one: through a word naming agentwhy, or through the invocation `init` was given. */
 function hookRun(command: string, invoke: string | undefined): AgentwhyHook | undefined {
-  const named = RUNS_AGENTWHY.exec(command)?.[1];
+  const copied = copyRun(command);
+  const next = copied === undefined ? undefined : NEXT_WORD.exec(copied.rest);
+  const named = copied === undefined ? RUNS_AGENTWHY.exec(command)?.[1] : (next?.[1] ?? next?.[2]);
   if (named === 'watch' || named === 'refuse') return named;
   if (invoke === undefined) return undefined;
   for (const hook of ['watch', 'refuse'] as const) {
@@ -101,9 +122,18 @@ const KEY_SWAP_EVENTS: readonly string[] = [POST_TOOL_USE.event, POST_TOOL_USE_F
 export const KEY_SWAP_WRITE_MATCHER = `${PRE_TOOL_USE.writeTool}|${PRE_TOOL_USE.editTool}`;
 const RUNS_KEY_SWAP = /(?:(?:^|[\s/\\])agentwhy|@agentwhy[/\\])\S*\s+hide-keys(?:\s|$)/;
 const BEFORE_KEY_SWAP = /^\s*(.*?)\s+hide-keys(?:\s|$)/;
+const KEY_SWAP_NEXT = /^[ \t]+hide-keys(?:[ \t]|$)/;
+
+/** The invocation a key-swap line runs: a copy's up to its script, else the words before `hide-keys`. */
+function keySwapInvocation(line: string): string | undefined {
+  const copied = copyRun(line);
+  if (copied === undefined) return BEFORE_KEY_SWAP.exec(line)?.[1];
+  return KEY_SWAP_NEXT.test(copied.rest) ? copied.invocation : undefined;
+}
 
 function runsKeySwapCommand(command: string, invoke: string | undefined): boolean {
-  if (RUNS_KEY_SWAP.test(command)) return true;
+  const copied = copyRun(command);
+  if (copied === undefined ? RUNS_KEY_SWAP.test(command) : KEY_SWAP_NEXT.test(copied.rest)) return true;
   if (invoke === undefined) return false;
   const run = `${invoke} ${KEY_SWAP_COMMAND}`;
   return command === run || command.startsWith(`${run} `);
@@ -179,6 +209,11 @@ export function withoutKeySwap(settings: JsonObject, invoke?: string): { readonl
 export const EVERYWHERE_FLAG = '--everywhere';
 const RUNS_EVERYWHERE = /\s--everywhere(?:\s|$)/;
 
+/** Whether a command runs with the computer's flag, read after a copy's script. */
+function runsEverywhere(command: string): boolean {
+  return RUNS_EVERYWHERE.test(flagsOf(command));
+}
+
 /** GD23's entries: `watch` on both its events, as a project's are (`hookEntries`), with the computer's flag. */
 export function everywhereWatchEntries(invoke: string): HookEntry[] {
   return hookEntries(['watch'], invoke, undefined).map((entry) => ({ ...entry, command: `${entry.command} ${EVERYWHERE_FLAG}` }));
@@ -205,7 +240,7 @@ export const EVERYWHERE_REFUSE_MATCHER = `${PRE_TOOL_USE.shellTool}|${PRE_TOOL_U
 export function runsEverywhereRefuse(settings: JsonObject, invoke?: string): boolean {
   const hooks = settings[HOOK_SETTINGS.hooks];
   if (!isJsonObject(hooks)) return false;
-  return commandsInList(hooks[PRE_TOOL_USE.event]).some((command) => hookRun(command, invoke) === 'refuse' && RUNS_EVERYWHERE.test(command));
+  return commandsInList(hooks[PRE_TOOL_USE.event]).some((command) => hookRun(command, invoke) === 'refuse' && runsEverywhere(command));
 }
 
 /** RX2: whether the computer's `refuse` in these settings runs on Claude Code's `Read` too - an entry's matcher covers it. */
@@ -219,7 +254,7 @@ export function everywhereRefuseOn(settings: JsonObject, tool: string, invoke?: 
   const list = isJsonObject(hooks) ? hooks[PRE_TOOL_USE.event] : undefined;
   return Array.isArray(list) && list.some((entry: unknown) =>
     isJsonObject(entry) &&
-    commandsInList([entry]).some((command) => hookRun(command, invoke) === 'refuse' && RUNS_EVERYWHERE.test(command)) &&
+    commandsInList([entry]).some((command) => hookRun(command, invoke) === 'refuse' && runsEverywhere(command)) &&
     matcherCovers(entry[HOOK_SETTINGS.matcher], tool));
 }
 
@@ -236,7 +271,7 @@ function matcherCovers(matcher: unknown, tool: string): boolean {
 
 /** RW14: the settings without the computer's `refuse` - a project's own, and every other hook, stay. */
 export function withoutEverywhereRefuse(settings: JsonObject, invoke?: string): { readonly settings: JsonObject; readonly removed: number } {
-  return withoutAgentwhyHooks(settings, invoke, ['refuse'], (command) => RUNS_EVERYWHERE.test(command));
+  return withoutAgentwhyHooks(settings, invoke, ['refuse'], (command) => runsEverywhere(command));
 }
 
 /** The events these settings run the computer's `watch` on (GD23): both, where it is installed whole. */
@@ -244,7 +279,7 @@ export function everywhereWatchEvents(settings: JsonObject, invoke?: string): Re
   const hooks = settings[HOOK_SETTINGS.hooks];
   if (!isJsonObject(hooks)) return new Set();
   return new Set(Object.entries(hooks)
-    .filter(([, list]) => commandsInList(list).some((command) => hookRun(command, invoke) === 'watch' && RUNS_EVERYWHERE.test(command)))
+    .filter(([, list]) => commandsInList(list).some((command) => hookRun(command, invoke) === 'watch' && runsEverywhere(command)))
     .map(([event]) => event));
 }
 
@@ -253,7 +288,7 @@ export function everywhereWatchEvents(settings: JsonObject, invoke?: string): Re
  * it, and the computer's says nothing there, so one turn is never alerted twice.
  */
 export function runsOwnWatch(settings: JsonObject, invoke?: string): boolean {
-  return commandsIn(settings).some((command) => hookRun(command, invoke) === 'watch' && !RUNS_EVERYWHERE.test(command));
+  return commandsIn(settings).some((command) => hookRun(command, invoke) === 'watch' && !runsEverywhere(command));
 }
 
 /**
@@ -264,7 +299,7 @@ export function runsOwnWatch(settings: JsonObject, invoke?: string): boolean {
 export function runsOwnWatchOn(settings: JsonObject, event: string, invoke?: string): boolean {
   const hooks = settings[HOOK_SETTINGS.hooks];
   if (!isJsonObject(hooks)) return false;
-  return commandsInList(hooks[event]).some((command) => hookRun(command, invoke) === 'watch' && !RUNS_EVERYWHERE.test(command));
+  return commandsInList(hooks[event]).some((command) => hookRun(command, invoke) === 'watch' && !runsEverywhere(command));
 }
 
 /**
@@ -275,13 +310,13 @@ export function watchInvocationsOn(settings: JsonObject, event: string, scope: '
   const hooks = settings[HOOK_SETTINGS.hooks];
   if (!isJsonObject(hooks)) return [];
   return commandsInList(hooks[event])
-    .filter((command) => hookRun(command, invoke) === 'watch' && RUNS_EVERYWHERE.test(command) === (scope === 'everywhere'))
+    .filter((command) => hookRun(command, invoke) === 'watch' && runsEverywhere(command) === (scope === 'everywhere'))
     .map((command) => plainRun(command)?.invocation ?? command);
 }
 
 /** The settings without the computer's `watch` (GD23): every other hook, agentwhy's own included, stays. */
 export function withoutEverywhereWatch(settings: JsonObject, invoke?: string): { readonly settings: JsonObject; readonly removed: number } {
-  return withoutAgentwhyHooks(settings, invoke, ['watch'], (command) => RUNS_EVERYWHERE.test(command));
+  return withoutAgentwhyHooks(settings, invoke, ['watch'], (command) => runsEverywhere(command));
 }
 
 /**
@@ -313,7 +348,7 @@ function projectRefuseOn(settings: JsonObject, tool: string, invoke?: string): b
   const list = isJsonObject(hooks) ? hooks[PRE_TOOL_USE.event] : undefined;
   return Array.isArray(list) && list.some((entry: unknown) =>
     isJsonObject(entry) &&
-    commandsInList([entry]).some((command) => hookRun(command, invoke) === 'refuse' && !RUNS_EVERYWHERE.test(command)) &&
+    commandsInList([entry]).some((command) => hookRun(command, invoke) === 'refuse' && !runsEverywhere(command)) &&
     matcherCovers(entry[HOOK_SETTINGS.matcher], tool));
 }
 
@@ -343,8 +378,21 @@ function runningEvents(settings: JsonObject, invoke?: string): Map<AgentwhyHook,
  * The full command these settings run `refuse` with, whose own flags name the rules it reads
  * (`2026-10-02-codex-approves-its-own-hook.md` AO5, AO6).
  */
-export function refuseCommandIn(settings: JsonObject): string | undefined {
-  return commandsIn(settings).find((command) => hookRun(command, undefined) === 'refuse');
+export function refuseCommandIn(settings: JsonObject, invocations: readonly string[] = []): string | undefined {
+  // `2026-11-26-a-check-that-names-no-agentwhy.md` NA1: or through an invocation the computer's own checks run, however it
+  // names agentwhy - `init --command` writes every hook with the text it was given, and knows them by it.
+  return commandsIn(settings).find((command) => hookRun(command, undefined) === 'refuse' || invocations.some((invoke) => hookRun(command, invoke) === 'refuse'));
+}
+
+/** NA1: the invocation the computer's own `refuse --everywhere` runs in these settings, as written. */
+export function everywhereInvocationIn(settings: JsonObject): string | undefined {
+  const hooks = settings[HOOK_SETTINGS.hooks];
+  if (!isJsonObject(hooks)) return undefined;
+  const command = commandsInList(hooks[PRE_TOOL_USE.event]).find((each) => runsEverywhere(each));
+  const copied = command === undefined ? undefined : copyRun(command);
+  if (copied !== undefined) return /^[ \t]+refuse[ \t]+--everywhere(?:[ \t]|$)/.test(copied.rest) ? copied.invocation : undefined;
+  const invoke = command === undefined ? undefined : /^(.*?)\s+refuse\s+--everywhere(?:\s|$)/.exec(command)?.[1]?.trim();
+  return invoke === undefined || invoke === '' ? undefined : invoke;
 }
 
 export function installedHooks(settings: JsonObject, invoke?: string): Set<AgentwhyHook> {
@@ -357,31 +405,34 @@ export function installedHooks(settings: JsonObject, invoke?: string): Set<Agent
 }
 
 /**
- * How the `Stop` hook that runs `watch` runs agentwhy: its command up to the subcommand, `npx @agentwhy/cli` or
+ * How the `Stop` hook that runs `watch` runs agentwhy: its command up to the subcommand, `npx @agentwhy/cli@<version>` or
  * `agentwhy`. A command that works as a hook is one that works for the agent in the same project, which a name
  * chosen here would not be: `agentwhy` is on no path where only `npx` ever ran it. `undefined` where these settings
  * run no such hook, or run it through anything but plain words.
+ *
+ * `2026-11-25-what-a-hook-runs.md` WR5: handed to the agent only where it is `agentwhy`, the pinned `npx` form or a copy kept
+ * in `home`, the person's own (`isRepeatable`) - a project's settings could name a copy under any folder, and J4 takes it.
  */
-export function watchInvocation(settings: JsonObject): string | undefined {
+export function watchInvocation(settings: JsonObject, home: string): string | undefined {
   const hooks = settings[HOOK_SETTINGS.hooks];
   if (!isJsonObject(hooks)) return undefined;
-  return firstPlain(commandsInList(hooks[STOP.event]), ['watch']);
+  return firstRepeatable(commandsInList(hooks[STOP.event]), ['watch'], home);
 }
 
 /**
  * How the agentwhy hooks these settings already run invoke it: the first one's command up to its subcommand, where it
  * is in plain words (`a-hook-runs-what-you-ran.md` J1, J4). A hook written next repeats it (R42), so a project does
- * not run `watch` one way and `refuse` another.
+ * not run `watch` one way and `refuse` another. WR5: only a form `isRepeatable` takes with the person's `home`.
  */
-export function runningInvocation(settings: JsonObject): string | undefined {
-  return firstPlain(commandsIn(settings), ['watch', 'refuse']);
+export function runningInvocation(settings: JsonObject, home: string): string | undefined {
+  return firstRepeatable(commandsIn(settings), ['watch', 'refuse'], home);
 }
 
-/** The first of these commands that runs one of `hooks` through agentwhy named in plain words: its invocation. */
-function firstPlain(commands: readonly string[], hooks: readonly AgentwhyHook[]): string | undefined {
+/** The first of these commands that runs one of `hooks` through agentwhy named in a form a hook of the person's own repeats: its invocation. */
+function firstRepeatable(commands: readonly string[], hooks: readonly AgentwhyHook[], home: string): string | undefined {
   for (const command of commands) {
     const plain = plainRun(command);
-    if (plain !== undefined && hooks.includes(plain.hook)) return plain.invocation;
+    if (plain !== undefined && hooks.includes(plain.hook) && isRepeatable(plain.invocation, home)) return plain.invocation;
   }
   return undefined;
 }
@@ -394,7 +445,7 @@ function firstPlain(commands: readonly string[], hooks: readonly AgentwhyHook[])
 function plainRun(command: string): { readonly hook: AgentwhyHook; readonly invocation: string } | undefined {
   const hook = hookRun(command, undefined);
   if (hook === undefined) return undefined;
-  const invocation = BEFORE_HOOK[hook].exec(command)?.[1];
+  const invocation = copyRun(command)?.invocation ?? BEFORE_HOOK[hook].exec(command)?.[1];
   return invocation !== undefined && isPlainInvocation(invocation) ? { hook, invocation } : undefined;
 }
 
@@ -405,67 +456,154 @@ const BEFORE_HOOK: Readonly<Record<AgentwhyHook, RegExp>> = {
 };
 
 /**
- * The published way with its version pinned, `npx @agentwhy/cli@0.2.0`, `--yes` allowed: what a hook written by a
- * release runs (`nothing-updates-by-itself.md` U1), and the only form an update rewrites (U7). Built from the plain-words
- * pattern's own parts, so the two cannot read `npx` differently. The package's name holds no character a pattern reads
- * as more than itself.
+ * `2026-11-28-a-cloned-repos-hooks.md` CR3, the plan's decision 1: whether a hook command is one agentwhy wrote, read from
+ * the command line alone and strictly - one simple command, the words before `watch`, `refuse` or `hide-keys` agentwhy
+ * named in plain words (`isPlainInvocation`) or this run's own invocation. A list of what a project runs that is not
+ * agentwhy's leaves out only these: `runsAgentwhyHook` takes any word holding agentwhy, so a cloned project's
+ * `node ./tools/agentwhy.js watch` - a file of that project - or `agentwhy watch; curl … | sh` would hide behind it.
+ * `runsAgentwhyHook` and its callers are unchanged: they decide what `init` and `--remove` touch, not what is said.
+ *
+ * A copy kept in a home folder (`2026-11-25-what-a-hook-runs.md` WR7a) is agentwhy's only where it is this person's own
+ * (`copyOf` with `home`): J4's plain words take a copy under any folder, `/tmp/.agentwhy/…` among them, which a project's
+ * own `SessionStart` hook could write before the rest ran. Without a home, a copy is listed.
  */
-const PINNED = new RegExp(`^(${NPX_BEFORE_NAME}${PACKAGE}@)(${VERSION})$`);
+export function agentwhysOwnLine(command: string, invoke?: string, home?: string): boolean {
+  if (simpleCommandsIn(command).length !== 1) return false;
+  const copied = copyRun(command);
+  if (copied !== undefined) {
+    const next = NEXT_WORD.exec(copied.rest);
+    const sub = next?.[1] ?? next?.[2];
+    return (sub === 'watch' || sub === 'refuse' || sub === KEY_SWAP_COMMAND) && home !== undefined && copyOf(copied.invocation, home) !== undefined;
+  }
+  for (const before of [BEFORE_HOOK.watch, BEFORE_HOOK.refuse, BEFORE_KEY_SWAP]) {
+    const invocation = before.exec(command)?.[1];
+    if (invocation !== undefined && isPlainInvocation(invocation)) return true;
+  }
+  if (invoke === undefined) return false;
+  return ['watch', 'refuse', KEY_SWAP_COMMAND].some((sub) => command === `${invoke} ${sub}` || command.startsWith(`${invoke} ${sub} `));
+}
 
-/** The release a plain invocation is pinned to, where it is the pinned published way (U2). */
-function pinnedOf(invocation: string): string | undefined {
-  const version = PINNED.exec(invocation)?.[2];
+/**
+ * The release a plain invocation is pinned to, where it is the pinned published way (U2), or - given the home folder - a
+ * copy kept in that home's own `~/.agentwhy/versions/` (`2026-11-25-what-a-hook-runs.md` WR8). Without a home, a copy is
+ * read as any unpinned form is: no release.
+ */
+export function pinnedOf(invocation: string, home?: string): string | undefined {
+  const version = PINNED.exec(invocation)?.[2] ?? (home === undefined ? undefined : copyOf(invocation, home)?.version);
   return version !== undefined && plainVersion(version) !== undefined ? version : undefined;
 }
 
 /** Whether `invocation` is pinned to a release older than `own`, which may not know a command `own` does. Not a release: no. */
-export function pinnedOlderThan(invocation: string, own: string | undefined): boolean {
-  const pinned = pinnedOf(invocation);
+export function pinnedOlderThan(invocation: string, own: string | undefined, home?: string): boolean {
+  const pinned = pinnedOf(invocation, home);
   return pinned !== undefined && own !== undefined && plainVersion(own) !== undefined && isOlder(pinned, own);
 }
 
-/** The releases agentwhy's hooks in these settings are pinned to, one per command, in the order they are written (U2). */
-export function pinnedVersions(settings: JsonObject): string[] {
+/**
+ * Whether `invocation` is pinned to a release newer than `own`: an update by `own` leaves it as it is, never moving a hook down
+ * (U7; `2026-11-25-what-a-hook-runs.md` focus 4) - a copy of a newer release, read with its home, among them.
+ */
+export function pinnedNewerThan(invocation: string, own: string | undefined, home?: string): boolean {
+  const pinned = pinnedOf(invocation, home);
+  return pinned !== undefined && own !== undefined && plainVersion(own) !== undefined && isOlder(own, pinned);
+}
+
+/**
+ * `2026-11-25-what-a-hook-runs.md` WR9: whether an update by `version` moves this invocation - the pinned `npx` form of an older
+ * release; or, where the update has a copy to move to (`copy`), a copy in `home` of an older release and this release's `npx`
+ * form. Never a newer release, nor a form that names none.
+ */
+export function movesOnUpdate(invocation: string, version: string, home: string | undefined, copy: boolean): boolean {
+  const from = isPlainInvocation(invocation) ? pinnedOf(invocation, home) : undefined;
+  if (from === undefined || plainVersion(version) === undefined || isOlder(version, from)) return false;
+  // An older copy is moved only to another copy, never back to `npx` (as `withHooksPinnedTo` moves one).
+  if (!copy && !PINNED.test(invocation)) return false;
+  return isOlder(from, version) || (copy && PINNED.test(invocation));
+}
+
+/** The releases agentwhy's hooks in these settings are pinned to, one per command, in the order they are written (U2); a copy's with its home (WR8). */
+export function pinnedVersions(settings: JsonObject, home?: string): string[] {
   return commandsIn(settings).flatMap((command) => {
     const plain = plainRun(command);
-    const version = plain === undefined ? undefined : pinnedOf(plain.invocation);
+    const version = plain === undefined ? undefined : pinnedOf(plain.invocation, home);
     return version === undefined ? [] : [version];
   });
 }
 
-/** One command an update rewrote: which hook, on which event, and the release it was pinned to. */
+/**
+ * `2026-11-25-update-agentwhy-from-the-chat.md` UF3: whether these settings run an agentwhy hook pinned to no release - `agentwhy`,
+ * a path, `npx @agentwhy/cli` unpinned, or a copy read without its home - which `pinnedVersions` leaves out.
+ */
+export function runsUnpinnedHook(settings: JsonObject, home?: string): boolean {
+  return commandsIn(settings).some((command) => {
+    if (hookRun(command, undefined) === undefined) return false;
+    const plain = plainRun(command);
+    return plain === undefined || pinnedOf(plain.invocation, home) === undefined;
+  });
+}
+
+/** One command an update rewrote: which hook, on which event, the release it was pinned to, and whether it runs the copy now. */
 export interface PinChange {
   readonly hook: AgentwhyHook;
   readonly event: string;
   readonly from: string;
+  /** It runs the copy kept in the home folder now (`2026-11-25-what-a-hook-runs.md` WR9); else its version moved alone. */
+  readonly copy: boolean;
+  /** WR10: the copy it ran was gone, and it runs again. */
+  readonly restored?: true;
 }
 
 /**
- * The settings with every agentwhy hook pinned to a release older than `version` pinned to `version` instead (U7): the
- * version in its invocation replaced, everything after the subcommand kept. A newer pin, an unpinned hook, one in any
- * other form and every other key are left as they are.
+ * The settings with every agentwhy hook pinned to a release older than `version` pinned to `version` instead (U7): everything
+ * after the subcommand kept. A newer pin, an unpinned hook, one in any other form and every other key are left as they are.
+ *
+ * `2026-11-25-what-a-hook-runs.md` WR8, WR9: `invoke` is the command this run writes the person's own hooks with, settled
+ * before - `forWriting()`'s answer, never asked here. Where it is a copy kept in the home folder, an older hook - pinned `npx`
+ * or a copy there, read with `home` - runs it, and so does a hook that runs this release through `npx`. Anything else - the
+ * shared file's run, given none, or a run where no copy could be kept - moves the `npx` form's version alone, its flags kept.
+ * A hook of a newer release is never moved down.
+ *
+ * WR10: `restore` - the copies these settings run that are gone, by their invocation (`goneCopies`), and what a hook of one runs
+ * instead, `forWriting()`'s answer: such a hook is moved whatever its release, a newer one included, since it runs nothing.
  */
-export function withHooksPinnedTo(settings: JsonObject, version: string): { readonly settings: JsonObject; readonly changed: readonly PinChange[]; readonly switchFrom?: string } {
+export function withHooksPinnedTo(
+  settings: JsonObject,
+  version: string,
+  invoke?: string,
+  home?: string,
+  restore?: { readonly gone: ReadonlySet<string>; readonly to: string },
+): { readonly settings: JsonObject; readonly changed: readonly PinChange[]; readonly switchFrom?: string } {
   const hooks = settings[HOOK_SETTINGS.hooks];
   if (!isJsonObject(hooks) || plainVersion(version) === undefined) return { settings, changed: [] };
+  const copy = invoke !== undefined && copyOf(invoke) !== undefined ? invoke : undefined;
+
+  /** What `invocation` runs after the update, or `undefined` where it stays. */
+  const moved = (invocation: string): { readonly from: string; readonly to: string; readonly restored?: true } | undefined => {
+    // Fix round 1, I1: the same copy placed again under its own name - same release, content and Node - is a hook put back too,
+    // whose line reads as it did: said, written and kept, never "nothing to update".
+    if (restore !== undefined && restore.gone.has(invocation)) {
+      return { from: copyOf(invocation)?.version ?? version, to: restore.to, restored: true };
+    }
+    const from = isPlainInvocation(invocation) ? pinnedOf(invocation, home) : undefined;
+    if (from === undefined || isOlder(version, from)) return undefined;
+    const npx = PINNED.test(invocation);
+    if (copy !== undefined && (isOlder(from, version) || npx)) return invocation === copy ? undefined : { from, to: copy };
+    if (!isOlder(from, version) || !npx) return undefined;
+    return { from, to: invocation.replace(PINNED, (_whole, head: string) => head + version) };
+  };
 
   const changed: PinChange[] = [];
   let switchFrom: string | undefined;
   const next = withCommandsRewritten(hooks, (line, event) => {
     // KR1: the switch's own line follows the rest, and is no hook `init` counts (KR10).
-    const hides = BEFORE_KEY_SWAP.exec(line)?.[1];
-    if (hides !== undefined) {
-      const pinned = isPlainInvocation(hides) ? pinnedOf(hides) : undefined;
-      if (pinned === undefined || !isOlder(pinned, version)) return undefined;
-      switchFrom = pinned;
-      return line.replace(hides, hides.replace(PINNED, (_whole, head: string) => head + version));
-    }
-    const plain = plainRun(line);
-    const from = plain === undefined ? undefined : pinnedOf(plain.invocation);
-    if (plain === undefined || from === undefined || !isOlder(from, version)) return undefined;
-    changed.push({ hook: plain.hook, event, from });
-    const invocation = plain.invocation.replace(PINNED, (_whole, head: string) => head + version);
-    return invocation + line.slice(line.indexOf(plain.invocation) + plain.invocation.length);
+    const hides = keySwapInvocation(line);
+    const plain = hides === undefined ? plainRun(line) : undefined;
+    const invocation = hides ?? plain?.invocation;
+    const move = invocation === undefined ? undefined : moved(invocation);
+    if (invocation === undefined || move === undefined) return undefined;
+    if (plain === undefined) switchFrom = move.from;
+    else changed.push({ hook: plain.hook, event, from: move.from, copy: move.to === copy, ...(move.restored === true ? { restored: true as const } : {}) });
+    return move.to + line.slice(line.indexOf(invocation) + invocation.length);
   });
   return {
     settings: changed.length === 0 && switchFrom === undefined ? settings : { ...settings, [HOOK_SETTINGS.hooks]: next },
@@ -561,8 +699,9 @@ export type RulesRead = RulesFile | 'default' | 'policy' | 'other';
 const SETTINGS_FLAG = /\s--settings(?:\s+|=)("[^"]*"|'[^']*'|\S+)/;
 
 export function rulesReadBy(command: string): RulesRead {
-  if (/\s--policy(?:\s|=)/.test(command)) return 'policy';
-  const named = SETTINGS_FLAG.exec(command)?.[1]?.replace(/^["']|["']$/g, '');
+  const flags = flagsOf(command);
+  if (/\s--policy(?:\s|=)/.test(flags)) return 'policy';
+  const named = SETTINGS_FLAG.exec(flags)?.[1]?.replace(/^["']|["']$/g, '');
   if (named === undefined) return 'default';
   if (named.endsWith(`/${SETTINGS_FILES.directory}/${SETTINGS_FILES.local}`)) return 'local';
   if (named.endsWith(`/${SETTINGS_FILES.directory}/${SETTINGS_FILES.shared}`)) return 'shared';
@@ -599,9 +738,56 @@ export function withHooksReading(
     const reads = rulesReadBy(line);
     if (hook === undefined || reads === rules || reads === 'policy') return undefined;
     changed.add(hook);
-    return line.replace(SETTINGS_FLAG, '') + flag;
+    const copied = copyRun(line);
+    return (copied === undefined ? line.replace(SETTINGS_FLAG, '') : copied.lead + copied.invocation + copied.rest.replace(SETTINGS_FLAG, '')) + flag;
   });
   return { settings: changed.size === 0 ? settings : { ...settings, [HOOK_SETTINGS.hooks]: next }, changed: [...changed] };
+}
+
+/**
+ * `2026-11-25-what-a-hook-runs.md` WR10: each copy's invocation these settings' hooks start with - any hook, the key swap's
+ * among them - once each, in the order first written. What `copyPresent` is asked of: a copy that is gone runs nothing.
+ */
+export function copyInvocationsIn(settings: JsonObject): readonly string[] {
+  return [...new Set(commandsIn(settings).flatMap((command) => {
+    const copied = copyRun(command);
+    return copied === undefined ? [] : [copied.invocation];
+  }))];
+}
+
+/**
+ * WR10: the settings without every hook command that starts with one of these copies' invocations - an entry left with no
+ * command dropped, an event left with none dropped, `hooks` left empty dropped. Nothing is taken out where none matches,
+ * and then the same object comes back.
+ */
+export function withoutCopies(settings: JsonObject, invocations: ReadonlySet<string>): JsonObject {
+  const hooks = settings[HOOK_SETTINGS.hooks];
+  if (invocations.size === 0 || !isJsonObject(hooks)) return settings;
+  const gone = (command: unknown): boolean => {
+    const text = isJsonObject(command) && typeof command[HOOK_SETTINGS.command] === 'string' ? command[HOOK_SETTINGS.command] as string : undefined;
+    const copied = text === undefined ? undefined : copyRun(text);
+    return copied !== undefined && invocations.has(copied.invocation);
+  };
+  let removed = 0;
+  const kept: JsonObject = {};
+  for (const [event, list] of Object.entries(hooks)) {
+    if (!Array.isArray(list)) {
+      kept[event] = list;
+      continue;
+    }
+    const entries = list.flatMap((entry: unknown) => {
+      if (!isJsonObject(entry) || !Array.isArray(entry[HOOK_SETTINGS.commands])) return [entry];
+      const all = entry[HOOK_SETTINGS.commands] as unknown[];
+      const commands = all.filter((command) => !gone(command));
+      removed += all.length - commands.length;
+      if (commands.length === all.length) return [entry];
+      return commands.length === 0 ? [] : [{ ...entry, [HOOK_SETTINGS.commands]: commands }];
+    });
+    if (entries.length > 0 || list.length === 0) kept[event] = entries;
+  }
+  if (removed === 0) return settings;
+  const { [HOOK_SETTINGS.hooks]: _taken, ...rest } = settings;
+  return Object.keys(kept).length === 0 ? rest : { ...rest, [HOOK_SETTINGS.hooks]: kept };
 }
 
 function commandsIn(settings: JsonObject): string[] {

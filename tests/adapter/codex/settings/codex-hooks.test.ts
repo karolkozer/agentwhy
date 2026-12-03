@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { agentwhyCodexEntries, codexRefuseCommand, codexRefuseIn, codexRefuseSettings, codexStopCommand, codexStopIn, withCodexRefuse, withOwnPair, withoutCodexRefuse, withoutOwnEntries } from '../../../../src/adapter/codex/settings/codex-hooks.ts';
+import { copyCommand } from '../../../../src/shared/agentwhy-copy.ts';
+import { agentwhyCodexEntries, codexInvocationIn, codexKeySwapCommand, codexKeySwapInvocationIn, codexRefuseCommand, codexRefuseIn, codexRefuseSettings, codexStopCommand, codexStopIn, withCodexRefuse, withOwnPair, withoutCodexRefuse, withoutOwnEntries } from '../../../../src/adapter/codex/settings/codex-hooks.ts';
 
 const OURS = codexRefuseCommand('npx @agentwhy/cli@1.2.3', '.claude/settings.local.json');
 const STOP = codexStopCommand('npx @agentwhy/cli@1.2.3');
@@ -156,4 +157,21 @@ test('removal leaves an empty group before another tool\'s entry, and drops trai
   assert.deepEqual(file, { hooks: { PreToolUse: [TOOL], Stop: [TOOL, { hooks: [] }, AFTER] } });
   assert.deepEqual([removed, stuck], [3, 0]);
   assert.deepEqual(withoutOwnEntries({ hooks: { PreToolUse: [TOOL] } }), { file: { hooks: { PreToolUse: [TOOL] } }, removed: 0, stuck: 0 });
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR7a: a copy's command is read up to its quoted script, so a home whose name holds
+// ` refuse --codex` or ` hide-keys --codex` is never cut inside its path. NA1's reading of any other form stays.
+test("the invocation of agentwhy's Codex hooks is read up to a copy's quoted script, whatever the home's name holds", () => {
+  const home = '/Users/someone/x refuse --codex hide-keys --codex';
+  const copy = copyCommand('/opt/homebrew/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js`);
+  const file = withOwnPair({}, codexRefuseCommand(copy, undefined), codexStopCommand(copy)).file;
+  assert.equal(codexInvocationIn(file), copy);
+  assert.equal(codexInvocationIn(withOwnPair({}, codexRefuseCommand(copy, undefined, 'win32'), codexStopCommand(copy)).file), copy, 'with PW9\'s ending');
+  const swapped = { hooks: { PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: codexKeySwapCommand(copy) }] }] } };
+  assert.equal(codexKeySwapInvocationIn(swapped), copy);
+  // NA1: any other form, as written.
+  assert.equal(codexInvocationIn(withOwnPair({}, codexRefuseCommand('"$HOME/bin/x" --no-warnings', undefined), codexStopCommand('x')).file), '"$HOME/bin/x" --no-warnings');
+  assert.equal(codexKeySwapInvocationIn({ hooks: { PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: codexKeySwapCommand('npx -y @agentwhy/cli@0.11.0') }] }] } }), 'npx -y @agentwhy/cli@0.11.0');
+  // A copy that does not run the hook straight after its script is no invocation of it.
+  assert.equal(codexInvocationIn(withOwnPair({}, `${copy} watch refuse --codex`, codexStopCommand(copy)).file), undefined);
 });

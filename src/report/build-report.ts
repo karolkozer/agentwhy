@@ -55,6 +55,7 @@ import type { HiddenKeyFinding, KeyWriteFinding,
 } from './report-model.ts';
 import { NAMES_PER_FILE, toolKey } from './report-model.ts';
 import { guardChangesOf, weakensProtection } from './guard-changes.ts';
+import { installsOf, markInstalls } from './installs.ts';
 import { gapReasons, silentTrait } from './gap-reasons.ts';
 import { refusedByOthers, type RefusedByOthers } from './refusals.ts';
 import { valuesRead } from './flow-reads.ts';
@@ -224,6 +225,8 @@ export function buildReport(
   const filesRead = readPaths.filter((path) => handed.has(path)).length;
   const printed = readPaths.filter((path) => !handed.has(path)).length;
   const guard = guardChangesView(model, redactor, view.home);
+  // IA4-IA7: before the runs, so each linked step can carry the indexes of its installs.
+  const installs = installsOf(model, redactor, view);
   const guardWeakened = (guard.guardChanges ?? []).filter(weakensProtection).length;
   const tally = {
     ...tallyOf(accesses, returns, uses, seen, fileKeyOf(model)),
@@ -272,13 +275,14 @@ export function buildReport(
     ...everydayFilesOf(model, accesses, policy, redactor, view, view.home),
     fileSteps: fileStepsOf(model, accesses, graph, policy, redactor, view.home, view.absent),
     ...guard,
-    runs: runsOf(model, accesses, graph, policy, wordsBefore, redactor, {
+    ...(installs.length === 0 ? {} : { installs }),
+    runs: markInstalls(runsOf(model, accesses, graph, policy, wordsBefore, redactor, {
       wrote: (before) => wroteBefore(before, model, traced, redactor, view),
       did: didOfEvent,
       programs: programsOf,
       evidence: (event) => redactor.term(describeEvidence(event.evidence, model, view)),
       at: (event) => atOf(event.evidence, view),
-    }, where),
+    }, where), installs),
     ...toolNotesOf(model, redactor, view),
     missing: gaps.map((gap) => redactor.term(missingWords(gap))),
     gaps,

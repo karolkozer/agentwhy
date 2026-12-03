@@ -5,7 +5,7 @@ import type { CapabilityRecord } from './capability.ts';
 import type { ContentCompleteness, Gap } from './completeness.ts';
 import type { ContextRecord, ModelDelivery } from './context.ts';
 import type { EvidenceRef } from './evidence.ts';
-import type { Execution, KeyWrite, McpTool, OutputStage, RefusalSource, ResultShape, ToolDescription, ToolUseId } from './event.ts';
+import type { Execution, KeyWrite, McpTool, OutputStage, RefusalSource, ResultError, ResultShape, ToolDescription, ToolUseId, WebStep } from './event.ts';
 import type { AgentMessage } from './message.ts';
 import type { Review } from './review.ts';
 import type { Provider } from './session-format.ts';
@@ -78,6 +78,10 @@ export interface CallRecord {
   readonly mcp?: McpTool;
   /** See `ToolEvent.description`. */
   readonly description?: ToolDescription;
+  /** See `ToolEvent.web`. */
+  readonly web?: WebStep;
+  /** See `ToolEvent.background`. */
+  readonly background?: true;
   /** See `ToolEvent.written`. */
   readonly written?: readonly string[];
   /** See `ToolEvent.removed`. */
@@ -108,6 +112,8 @@ export interface ResultRecord {
   /** See `EventResult.keyWrite`. */
   readonly keyWrite?: KeyWrite;
   readonly denial?: DenialMarker;
+  /** See `EventResult.failed`: the runtime marked it an error, and no refusal is recorded. */
+  readonly failed?: ResultError;
   /** The result points at a spilled file that is not there, so its content cannot be established. */
   readonly spilledResultMissing?: boolean;
   /**

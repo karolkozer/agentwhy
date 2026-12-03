@@ -5,6 +5,7 @@ import { strict as assert } from 'node:assert';
 import type { IndexHooks, IndexNotices, IndexSettings, SessionIndex } from '../../../../src/report/start/session-index.ts';
 import { SettingsRenderer } from '../../../../src/report/start/settings/settings-renderer.ts';
 import { SETTINGS_SCRIPT } from '../../../../src/report/start/settings/settings-script.ts';
+import { updateRequest } from '../../../../src/core/message/open-request.ts';
 import { withoutSupportLinks } from '../../../helpers/support-links.ts';
 
 // `.ai/plans/2026-09-23-settings-redesign.md`, steps 3 and 5: the Settings page, and what the spec's §6 asks of it.
@@ -724,6 +725,38 @@ test('RO9: General says how to open the page again, in the one way that works he
     assert.match(general(nowhere), /Type npx @agentwhy\/cli in a terminal/);
     assert.doesNotMatch(general(nowhere), /open agentwhy|Copilot/);
   }
+});
+
+// `2026-11-25-update-agentwhy-from-the-chat.md` UF9: a fifth question, answered in the one way a new version comes from here.
+test('UF9: General asks how to get a new version, answered by where update agentwhy works, and never names Copilot', () => {
+  const general = (updateFromChat?: IndexHooks['updateFromChat'], openFromChat: IndexHooks['openFromChat'] = { claudeCode: true, codex: true }) => {
+    const text = readable(page({ hooks: { ...HOOKS, openFromChat, ...(updateFromChat === undefined ? {} : { updateFromChat }) } }));
+    const asked = text.lastIndexOf('How do I get a new version of agentwhy?');
+    assert.ok(asked > text.lastIndexOf('How do I open this page again?'), 'the fifth question, after the fourth');
+    return text.slice(asked).slice(0, 600).replace(/\s+/g, ' ');
+  };
+  const terminal = 'Or type npx @agentwhy/cli in a terminal, in your project.';
+  assert.ok(general({ claudeCode: true, codex: true }).includes('Write “update agentwhy” to Claude Code or Codex: the newest agentwhy opens, and its page offers to move this project to it. ' + terminal));
+  assert.ok(general({ claudeCode: true, codex: false }).includes('Write “update agentwhy” to Claude Code: the newest agentwhy opens'));
+  assert.ok(general({ claudeCode: false, codex: true }).includes('Write “update agentwhy” to Codex: the newest agentwhy opens'));
+  for (const nowhere of [{ claudeCode: false, codex: false }, undefined]) {
+    assert.ok(general(nowhere).includes('Type npx @agentwhy/cli in a terminal, in your project: the newest agentwhy opens and offers to move this project to it.'));
+    assert.doesNotMatch(general(nowhere), /update agentwhy|Copilot/, 'opened from the chat, updated from the terminal');
+  }
+  // Each kind read apart: *open agentwhy* answered by both AIs says nothing of where the update is.
+  assert.doesNotMatch(general({ claudeCode: false, codex: false }, { claudeCode: true, codex: true }), /update agentwhy/);
+  // In every language, in the words the phrase is answered in.
+  const html = page({ hooks: { ...HOOKS, updateFromChat: { claudeCode: true, codex: true } } });
+  for (const [lang, question, phrase] of [['pl', 'Jak dostać nową wersję agentwhy?', '„zaktualizuj agentwhy”'], ['de', 'Wie bekomme ich eine neue Version von agentwhy?', '„aktualisiere agentwhy“']] as const) {
+    assert.ok(html.includes('<span class="i18n" lang="' + lang + '">' + question), lang);
+    assert.ok(html.includes(phrase), lang);
+    assert.equal(updateRequest(phrase, []), true, phrase);
+  }
+  // The final review's M1: the page's button reads *Update to <version>*, or *Update* where the project moves to its copy, so the
+  // answer names neither label and says what the page offers.
+  assert.ok(html.includes('a jego strona zaproponuje przeniesienie na niego tego projektu'));
+  assert.ok(html.includes('und seine Seite bietet an, dieses Projekt darauf umzustellen'));
+  assert.doesNotMatch(html, /przycisk Zaktualizuj|und Aktualisieren auf seiner Seite|and Update on its page|with Update on it/);
 });
 
 test('RO11: alerts without the message entry say so in row 1, with one button whose window is the consent', () => {

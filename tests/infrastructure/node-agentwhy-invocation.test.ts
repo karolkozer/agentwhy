@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test, type TestContext } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { NodeAgentwhyInvocation } from '../../src/infrastructure/node-agentwhy-invocation.ts';
+import type { AgentwhyCopier, CopyPlaced } from '../../src/ports/agentwhy-copier.ts';
+import { copyCommand } from '../../src/shared/agentwhy-copy.ts';
 
 /** The published way: pinned to a release (`nothing-updates-by-itself` U1), unpinned where there is none to pin to. */
 const NPX = 'npx @agentwhy/cli';
@@ -64,8 +66,42 @@ async function layouts(t: TestContext) {
   };
 }
 
+/** A copier that is never to be asked: `find()` runs on every turn of `watch`, and must not hash or copy (WR4). */
+const untouched = (): AgentwhyCopier => {
+  throw new Error('find() asked for a copy of agentwhy');
+};
+
 const find = (script: string | undefined, path: readonly string[] | undefined, platform = 'darwin'): Promise<string> =>
-  new NodeAgentwhyInvocation({ script, path: path?.join(delimiter), platform }).find();
+  new NodeAgentwhyInvocation({ script, path: path?.join(delimiter), platform, copier: untouched }).find();
+
+/** A copier answering `answer`, recording the package it was made for and each project `place` was asked with. */
+function fakeCopier(answer: CopyPlaced) {
+  const made: (string | undefined)[] = [];
+  const asked: (string | undefined)[] = [];
+  const takenBack: (readonly [string, string | undefined])[] = [];
+  const copier = (packageRoot: string | undefined): AgentwhyCopier => {
+    made.push(packageRoot);
+    return {
+      place: async (project?: string): Promise<CopyPlaced> => {
+        asked.push(project);
+        return answer;
+      },
+      remove: async () => ({ removed: [], kept: [] }),
+      takeBack: async (script, project) => {
+        takenBack.push([script, project]);
+      },
+      node: async () => NODE,
+      wouldPlace: async (project?: string) => {
+        asked.push(project);
+        return answer.kind !== 'refused';
+      },
+    };
+  };
+  return { copier, made, asked, takenBack };
+}
+
+const NODE = '/opt/homebrew/bin/node';
+const COPY = '/Users/someone/.agentwhy/versions/@agentwhy/cli/0.3.0-0a1b2c3d/dist/cli.js';
 
 // J2, one row of its table each.
 test('run from a global install, the hooks run agentwhy', async (t) => {
@@ -154,4 +190,180 @@ test('the version is the running package\'s own, as its package.json says', asyn
   assert.equal(await version(at.checkoutSource), '0.0.0-dev');
   assert.equal(await version(at.unreadableScript), undefined);
   assert.equal(await version(undefined), undefined);
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR4: where J2 says the npx form, a writer is handed the copy's command instead.
+test('for writing, the npx form becomes the copy of agentwhy, placed or already there', async (t) => {
+  const at = await layouts(t);
+  for (const kind of ['placed', 'there'] as const) {
+    const fake = fakeCopier({ kind, node: NODE, script: COPY });
+    const invocation = new NodeAgentwhyInvocation({ script: at.npxScript, path: [at.npxBin, at.plain].join(delimiter), platform: 'darwin', copier: fake.copier });
+    const written = await invocation.forWriting('/Users/someone/shop');
+    assert.equal(written.invoke, copyCommand(NODE, COPY), kind);
+    assert.equal(written.said, undefined, kind);
+    // The copier is made for the package this process runs from, and told the project being set up (WRB1).
+    assert.deepEqual(fake.made, [await realpath(join(dirname(at.npxBin), '@agentwhy', 'cli'))], kind);
+    assert.deepEqual(fake.asked, ['/Users/someone/shop'], kind);
+  }
+});
+
+test('for writing, a copy refused gives the npx form and a line that says why, in words', async (t) => {
+  const at = await layouts(t);
+  const reasons = ['not-a-release', 'not-served', 'unsafe-home', 'mismatch', 'unwritable', 'unquotable'] as const;
+  const lines = new Set<string>();
+  for (const reason of reasons) {
+    const fake = fakeCopier({ kind: 'refused', reason });
+    const invocation = new NodeAgentwhyInvocation({ script: at.npxScript, path: [at.npxBin, at.plain].join(delimiter), platform: 'darwin', copier: fake.copier });
+    const written = await invocation.forWriting();
+    assert.equal(written.invoke, pinned('0.3.0'), reason);
+    assert.match(written.said ?? '', /^agentwhy could not keep its own copy in your home folder \(.+\), so this hook runs it through npx as before\.$/, reason);
+    assert.doesNotMatch(written.said ?? '', new RegExp(reason), `${reason} is said in words, not as its code`);
+    lines.add(written.said ?? '');
+    assert.deepEqual(fake.asked, [undefined], reason);
+  }
+  assert.equal(lines.size, reasons.length, 'each refusal says its own reason');
+});
+
+test('for writing, a copier that throws gives the npx form and a line, never an exception', async (t) => {
+  const at = await layouts(t);
+  const throwing = (): AgentwhyCopier => ({
+    place: async () => {
+      throw new Error('EACCES');
+    },
+    remove: async () => ({ removed: [], kept: [] }),
+    takeBack: async () => assert.fail('nothing was placed'),
+    node: async () => NODE,
+    wouldPlace: async () => {
+      throw new Error('EACCES');
+    },
+  });
+  const written = await new NodeAgentwhyInvocation({ script: at.npxScript, path: at.plain, platform: 'darwin', copier: throwing }).forWriting();
+  await written.undo();
+  assert.equal(written.invoke, pinned('0.3.0'));
+  assert.ok(written.said !== undefined);
+});
+
+test('J2\'s agentwhy is written as it is, and no copy is asked for', async (t) => {
+  const at = await layouts(t);
+  const fake = fakeCopier({ kind: 'placed', node: NODE, script: COPY });
+  const invocation = new NodeAgentwhyInvocation({ script: at.globalScript, path: [at.plain, at.globalBin].join(delimiter), platform: 'darwin', copier: fake.copier });
+  const written = await invocation.forWriting('/Users/someone/shop');
+  assert.equal(written.invoke, 'agentwhy');
+  assert.equal(written.said, undefined);
+  await written.undo();
+  assert.deepEqual(fake.made, []);
+  assert.deepEqual(fake.asked, []);
+});
+
+test('find() and published() say what J2 says and never ask for a copy', async (t) => {
+  const at = await layouts(t);
+  for (const [script, path, expected] of [
+    [at.npxScript, [at.npxBin, at.plain], pinned('0.3.0')],
+    [at.globalScript, [at.plain, at.globalBin], 'agentwhy'],
+    [at.checkoutScript, [at.plain], NPX],
+  ] as const) {
+    const invocation = new NodeAgentwhyInvocation({ script, path: path.join(delimiter), platform: 'darwin', copier: untouched });
+    assert.equal(await invocation.find(), expected);
+    assert.equal(await invocation.published(), expected);
+  }
+});
+
+test('with no copier, writing is the published form, said nothing of', async (t) => {
+  const at = await layouts(t);
+  const invocation = new NodeAgentwhyInvocation({ script: at.npxScript, path: at.plain, platform: 'darwin' });
+  const written = await invocation.forWriting();
+  assert.equal(written.invoke, pinned('0.3.0'));
+  assert.equal(written.said, undefined);
+  assert.equal(await invocation.copyNode(), undefined, 'no copier, no copy\'s Node');
+});
+
+// Fix round 1, WR3 as amended: `undo` takes back a copy this call placed - for that project - once; never one already there.
+test('undo takes back a copy this call placed, once, and never one that was there', async (t) => {
+  const at = await layouts(t);
+  for (const kind of ['placed', 'there'] as const) {
+    const fake = fakeCopier({ kind, node: NODE, script: COPY });
+    const invocation = new NodeAgentwhyInvocation({ script: at.npxScript, path: [at.npxBin, at.plain].join(delimiter), platform: 'darwin', copier: fake.copier });
+    const written = await invocation.forWriting('/Users/someone/shop');
+    await written.undo();
+    await written.undo();
+    assert.deepEqual(fake.takenBack, kind === 'placed' ? [[COPY, '/Users/someone/shop']] : [], kind);
+    assert.equal(await invocation.copyNode(), NODE, kind);
+  }
+  const refused = fakeCopier({ kind: 'refused', reason: 'not-served' });
+  const written = await new NodeAgentwhyInvocation({ script: at.npxScript, path: at.plain, platform: 'darwin', copier: refused.copier }).forWriting();
+  await written.undo();
+  assert.deepEqual(refused.takenBack, []);
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR9: whether writing would give a copy, asked without placing one - for the page's offer.
+test('wouldCopy says whether forWriting would give a copy, placing none; J2\'s agentwhy and no copier never would', async (t) => {
+  const at = await layouts(t);
+  for (const [answer, expected] of [[{ kind: 'placed', node: NODE, script: COPY }, true], [{ kind: 'refused', reason: 'not-served' }, false]] as const) {
+    const fake = fakeCopier(answer);
+    const invocation = new NodeAgentwhyInvocation({ script: at.npxScript, path: [at.npxBin, at.plain].join(delimiter), platform: 'darwin', copier: fake.copier });
+    assert.equal(await invocation.wouldCopy('/Users/someone/shop'), expected);
+    assert.deepEqual(fake.asked, ['/Users/someone/shop']);
+    assert.deepEqual(fake.takenBack, []);
+  }
+  const global = fakeCopier({ kind: 'placed', node: NODE, script: COPY });
+  assert.equal(await new NodeAgentwhyInvocation({ script: at.globalScript, path: [at.plain, at.globalBin].join(delimiter), platform: 'darwin', copier: global.copier }).wouldCopy(), false);
+  assert.deepEqual(global.made, []);
+  assert.equal(await new NodeAgentwhyInvocation({ script: at.npxScript, path: at.plain, platform: 'darwin' }).wouldCopy(), false);
+  const throwing = (): AgentwhyCopier => ({
+    place: async () => assert.fail('placed'), remove: async () => ({ removed: [], kept: [] }), takeBack: async () => {}, node: async () => NODE,
+    wouldPlace: async () => { throw new Error('EACCES'); },
+  });
+  assert.equal(await new NodeAgentwhyInvocation({ script: at.npxScript, path: at.plain, platform: 'darwin', copier: throwing }).wouldCopy(), false);
+});
+
+// The final review's I2: after a write that names the copy, `kept` places it again for the same project - there already, or made
+// again under its name where another run took it back - and `undo` then takes nothing back.
+test('kept places the copy again for the same project, and undo after it takes nothing back', async (t) => {
+  const at = await layouts(t);
+  for (const kind of ['placed', 'there'] as const) {
+    const fake = fakeCopier({ kind, node: NODE, script: COPY });
+    const written = await new NodeAgentwhyInvocation({ script: at.npxScript, path: [at.npxBin, at.plain].join(delimiter), platform: 'darwin', copier: fake.copier }).forWriting('/Users/someone/shop');
+    await written.kept();
+    await written.undo();
+    assert.deepEqual(fake.asked, ['/Users/someone/shop', '/Users/someone/shop'], kind);
+    assert.deepEqual(fake.takenBack, [], kind);
+  }
+  const refused = fakeCopier({ kind: 'refused', reason: 'not-served' });
+  await (await new NodeAgentwhyInvocation({ script: at.npxScript, path: at.plain, platform: 'darwin', copier: refused.copier }).forWriting()).kept();
+  assert.deepEqual(refused.asked, [undefined], 'no copy: nothing placed again');
+});
+
+// `2026-11-25-what-a-hook-runs.md` WRD4: the folder this run works in is the project a copy's Node is checked against.
+test('copyNode asks the copier about the working directory, and is undefined for a Node inside it', async (t) => {
+  const at = await layouts(t);
+  const folder = '/Users/someone/shop';
+  const copier = (nodePath: string): AgentwhyCopier => ({
+    ...fakeCopier({ kind: 'refused', reason: 'not-served' }).copier(undefined),
+    node: async (project?: string) => (project !== undefined && (nodePath === project || nodePath.startsWith(`${project}/`)) ? undefined : nodePath),
+  });
+  const make = (nodePath: string): NodeAgentwhyInvocation =>
+    new NodeAgentwhyInvocation({ script: at.npxScript, path: at.plain, platform: 'darwin', workingDirectory: folder, copier: () => copier(nodePath) });
+  assert.equal(await make(`${folder}/bin/node`).copyNode(), undefined, 'inside the working directory');
+  assert.equal(await make('/opt/node/bin/node').copyNode(), '/opt/node/bin/node', 'outside it');
+});
+
+// The run's project is the working directory, left out where it is the home folder or a disk's root; writers that are
+// given none ask about it, as `copyNode()` does.
+test('a writer given no project asks the copier about the working directory; none where the run has none', async (t) => {
+  const at = await layouts(t);
+  const asked: (string | undefined)[] = [];
+  const spy = (): AgentwhyCopier => ({
+    ...fakeCopier({ kind: 'refused', reason: 'not-served' }).copier(undefined),
+    place: async (project?: string) => { asked.push(project); return { kind: 'refused', reason: 'not-served' }; },
+    wouldPlace: async (project?: string) => { asked.push(project); return false; },
+  });
+  const inside = new NodeAgentwhyInvocation({ script: at.npxScript, path: at.plain, platform: 'darwin', workingDirectory: '/Users/someone/shop', copier: spy });
+  await inside.forWriting();
+  await inside.wouldCopy();
+  await inside.forWriting('/Users/someone/other');
+  assert.deepEqual(asked, ['/Users/someone/shop', '/Users/someone/shop', '/Users/someone/other']);
+  asked.length = 0;
+  const home = new NodeAgentwhyInvocation({ script: at.npxScript, path: at.plain, platform: 'darwin', copier: spy });
+  await home.forWriting();
+  assert.deepEqual(asked, [undefined], 'home or / reaches the copier as no project');
 });

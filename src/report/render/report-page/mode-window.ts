@@ -10,6 +10,7 @@ import { glyphIcon } from '../ui/status-icon.ts';
 import { commandRow } from './fix-wizard.ts';
 import type { FileRow } from './files.ts';
 import type { FileNames } from './item-names.ts';
+import type { Uncovered } from './files-view.ts';
 
 /**
  * Changing a file's mode from its row (`.ai/specs/2026-10-06-change-it-from-the-row.md` QE1-QE12): the badge the row
@@ -125,7 +126,7 @@ export function modeControl(row: FileRow, key: number, mode: RowMode, names: Fil
  * The window itself (QE2-QE5) and, behind its quiet link, the one that takes protection away. Both are returned
  * together because the link is drawn in the first and the confirmation is the second.
  */
-export function modeWindows(row: FileRow, key: number, subject: ModeSubject, names: FileNames, project?: string, uncovered?: string, untold?: string): string {
+export function modeWindows(row: FileRow, key: number, subject: ModeSubject, names: FileNames, project?: string, uncovered?: Uncovered, untold?: string): string {
   const chip = '<span class="tc-chip" title="' + e(row.path) + '">' + e(names(row.path)) + '</span>';
   const pattern = '<code>' + e(subject.patterns.join('</code>, <code>')) + '</code>';
   const held = (mode: RowMode): string => inLanguages((t) =>
@@ -145,7 +146,7 @@ export function modeWindows(row: FileRow, key: number, subject: ModeSubject, nam
     // A tracked read of an AI agentwhy says nothing of in the chat is said as seen in the report alone (TRACK_TOLD).
     why: which === 'tell' && uncovered === undefined && untold !== undefined
       ? inLanguages((t) => t('nt.md.tell.why', { ai: e(untold) }))
-      : say((uncovered === undefined ? 'md.' : 'nc.md.') + which + '.why'),
+      : say((uncovered === undefined ? 'md.' : uncovered.words + '.md.') + which + '.why'),
     option: '',
     confirm: when(which, say('qe.keep.' + which)) + when(other(which), say('md.go.' + which)),
     tone: 'mint' as const,
@@ -157,11 +158,11 @@ export function modeWindows(row: FileRow, key: number, subject: ModeSubject, nam
     id: 'mode-' + key,
     glyph: '',
     attributes: ' data-mode="' + subject.mode + '"' + TRAVELS + windowProject(project),
-    title: say(uncovered === undefined ? 'md.q' : 'nc.md.q'),
+    title: say(uncovered === undefined ? 'md.q' : uncovered.words + '.md.q'),
     subject: chip,
     sentence: when('block', held('block')) + when('tell', held('tell')),
     // CP20: a page about a conversation of an AI agentwhy does not reach names it, rather than promise the file is kept from it.
-    ...(uncovered === undefined ? {} : { detail: inLanguages((t) => t('nc.detail', { ai: e(uncovered) })) }),
+    ...(uncovered === undefined ? {} : { detail: inLanguages((t) => t(uncovered.words + '.detail', { ai: e(uncovered.ai) })) }),
     cancel: say('app.cancel'),
     choice: { question: '', chosen: subject.mode === 'tell' ? 2 : 1, options: [card('block'), card('tell')] },
     note: dropLink('block') + dropLink('tell') +

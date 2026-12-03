@@ -18,8 +18,11 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const read = (path: string): string => readFileSync(join(ROOT, path), 'utf8');
 const json = (path: string): Record<string, unknown> => JSON.parse(read(path)) as Record<string, unknown>;
 
-/** AP2: the copy the plugin ships, the variable inside the quotes - a plugin's folder can hold a space (§8.3). */
-const SHIPPED = 'node "${CLAUDE_PLUGIN_ROOT}/dist/cli.js" ';
+/**
+ * AP2: the copy the plugin ships, the variable inside the quotes - a plugin's folder can hold a space (§8.3). WR13 of
+ * `2026-11-25-what-a-hook-runs.md`: `NODE_OPTIONS` cleared first, so a project's `env` loads no code into its Node (WRB8).
+ */
+const SHIPPED = 'NODE_OPTIONS= node "${CLAUDE_PLUGIN_ROOT}/dist/cli.js" ';
 
 interface HookGroup {
   readonly matcher?: string;
@@ -53,7 +56,10 @@ test('AP1, AP2: five hooks, each running the shipped copy with the arguments the
 
 // `2026-11-24-talking-about-agentwhy.md` CVD12, CV13: the server for the card, and the one module that draws it in the terminal.
 test('CVD12, CV13: one server, the shipped copy with no argument of anyone\'s, and one module beside the hooks', () => {
-  assert.deepEqual(json('.claude-plugin/plugin.json').mcpServers, { agentwhy: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/dist/cli.js', 'cards'] } });
+  // WR13: Claude Code starts a server with no shell, so its `env` clears `NODE_OPTIONS` - measured 2026-11-28 to hold over a project's.
+  assert.deepEqual(json('.claude-plugin/plugin.json').mcpServers, {
+    agentwhy: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/dist/cli.js', 'cards'], env: { NODE_OPTIONS: '' } },
+  });
   assert.deepEqual(json('hooks/hooks.json').modules, ['./terminal/register.tsx']);
   assert.deepEqual(Object.keys(json('hooks/hooks.json')).sort(), ['hooks', 'modules']);
   assert.match(json('.claude-plugin/plugin.json').description as string, /draws and does nothing else/, 'CVD6: it says so');
@@ -164,5 +170,36 @@ test('no skill the package ships puts what the person typed into a line it runs'
     const lines = [...read(skill).matchAll(/^!`(.+)`$/gm)].map((match) => match[1] ?? '');
     assert.ok(lines.length > 0, skill);
     for (const line of lines) assert.doesNotMatch(line, /\$ARGUMENTS|\$\d|\$\{?[0-9]/, skill + ': ' + line);
+  }
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR13, WRB8: a project's `env` ran its own code in every Node the plugin started. So no
+// line of the plugin's hooks or skills starts the shipped copy without `NODE_OPTIONS` cleared - the kind, over every file -
+// and each `allowed-tools` entry still approves a command the skill runs, as Claude Code matches it: whole, or up to a
+// closing ` *` (AYB13).
+test('WR13: every line the plugin runs clears NODE_OPTIONS first, and every pre-approval still names one of them', () => {
+  const files = ['hooks/hooks.json', 'skills/report/SKILL.md', 'skills/why/SKILL.md'];
+  for (const file of files) {
+    const text = read(file).replaceAll('\\"', '"');
+    const starts = [...text.matchAll(/node "\$\{CLAUDE_PLUGIN_ROOT\}\/dist\/cli\.js"/g)];
+    assert.ok(starts.length > 0, file);
+    for (const start of starts) assert.equal(text.slice(Math.max(0, (start.index ?? 0) - 'NODE_OPTIONS= '.length), start.index), 'NODE_OPTIONS= ', `${file}: ${text.slice(start.index, (start.index ?? 0) + 60)}`);
+  }
+  const hookCommands = Object.values(HOOKS).flatMap((groups) => groups.flatMap((group) => group.hooks.map((hook) => hook.command)));
+  assert.ok(hookCommands.length > 0 && hookCommands.every((command) => command.startsWith(SHIPPED)), hookCommands.join('\n'));
+
+  for (const file of ['skills/report/SKILL.md', 'skills/why/SKILL.md']) {
+    const text = read(file);
+    const front = text.split('---')[1] ?? '';
+    const allowed = [...front.matchAll(/Bash\(([^)]*)\)/g)].map((match) => match[1] ?? '').filter((entry) => entry.includes('CLAUDE_PLUGIN_ROOT'));
+    // What the skill runs: its `!` line, and the commands its text names for the AI - a view's `WORD` read as each view.
+    const named = [...text.matchAll(/`([^`]*\$\{CLAUDE_PLUGIN_ROOT\}[^`]*)`/g)].map((match) => (match[1] ?? '').replace(/^!/, ''));
+    const runs = named.flatMap((command) => (command.endsWith(' WORD') ? CHAT_VIEWS.map((view) => command.replace(/WORD$/, view)) : [command]));
+    for (const command of runs) assert.ok(command.startsWith(SHIPPED), `${file}: ${command}`);
+    assert.ok(allowed.length > 0, file);
+    const approves = (entry: string, command: string): boolean => (entry.endsWith(' *') ? command.startsWith(entry.slice(0, -1)) : command === entry);
+    for (const entry of allowed) assert.ok(runs.some((command) => approves(entry, command)), `${file}: ${entry} approves none of ${runs.join(' | ')}`);
+    const line = /^!`(.+)`$/m.exec(text)?.[1] ?? '';
+    assert.ok(allowed.some((entry) => approves(entry, line)), `${file}: its own line is approved`);
   }
 });

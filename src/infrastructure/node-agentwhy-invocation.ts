@@ -3,7 +3,10 @@
 import { constants } from 'node:fs';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, join, sep } from 'node:path';
+import type { AgentwhyCopier, CopyPlaced } from '../ports/agentwhy-copier.ts';
+import type { ForWriting } from '../ports/agentwhy-invocation.ts';
 import type { AgentwhyInvocation } from '../ports/agentwhy-invocation.ts';
+import { copyCommand } from '../shared/agentwhy-copy.ts';
 import { parseJsonObject } from '../shared/json.ts';
 import { PACKAGE } from '../shared/package-name.ts';
 import { plainVersion } from '../shared/plain-version.ts';
@@ -17,6 +20,17 @@ export interface NodeAgentwhyInvocationOptions {
   /** The process's `PATH`, as the shell read it. */
   readonly path: string | undefined;
   readonly platform: string;
+  /**
+   * The project this run works in - the working directory unless it is the home folder or a disk's root, which the caller
+   * leaves out (`notAProject`). A Node inside it is the project's and never this run's Node (WRD4); `forWriting` and
+   * `wouldCopy` ask about it where no project is given, so every writer and `copyNode()` agree.
+   */
+  readonly workingDirectory?: string | undefined;
+  /**
+   * The copier for the package this process runs from (its folder, or `undefined` where none was found), asked by
+   * `forWriting` alone (`2026-11-25-what-a-hook-runs.md` WR4). Absent, no copy is placed and writing is `published()`.
+   */
+  readonly copier?: (packageRoot: string | undefined) => AgentwhyCopier;
 }
 
 /**
@@ -35,24 +49,88 @@ export class NodeAgentwhyInvocation implements AgentwhyInvocation {
     this.#options = options;
   }
 
-  async find(): Promise<string> {
+  find(): Promise<string> {
+    return this.published();
+  }
+
+  async published(): Promise<string> {
+    return (await this.#look()).invoke;
+  }
+
+  async forWriting(given?: string): Promise<ForWriting> {
+    const project = given ?? this.#options.workingDirectory;
+    const { invoke, running } = await this.#look();
+    const { copier } = this.#options;
+    // J2's `agentwhy` stands (WR4): only the npx form becomes the copy.
+    if (invoke === INSTALLED || copier === undefined) return { invoke, undo: NOTHING, kept: NOTHING };
+    const placing = copier(running);
+    let placed: CopyPlaced;
+    try {
+      placed = await placing.place(project);
+    } catch {
+      // `place` says a refusal rather than throwing; anything it did not foresee keeps today's form all the same.
+      placed = { kind: 'refused', reason: 'unwritable' };
+    }
+    if (placed.kind === 'refused') return { invoke, said: fellBack(placed.reason), undo: NOTHING, kept: NOTHING };
+    // WR3 as amended: only a copy this call made is taken back, once - one that was there may be another run's.
+    let undone = placed.kind !== 'placed';
+    const { script } = placed;
+    const undo = async (): Promise<void> => {
+      if (undone) return;
+      undone = true;
+      await placing.takeBack(script, project).catch(() => undefined);
+    };
+    // The final review's I2: another run may have taken this copy back between `place` and the write - its own undo, or
+    // Uninstall. Placed again, the same content is the same folder (WR3): there already, or made again under its name.
+    const kept = async (): Promise<void> => {
+      undone = true;
+      await placing.place(project).catch(() => undefined);
+    };
+    return { invoke: copyCommand(placed.node, placed.script), undo, kept };
+  }
+
+  async wouldCopy(given?: string): Promise<boolean> {
+    const project = given ?? this.#options.workingDirectory;
+    const { copier } = this.#options;
+    if (copier === undefined) return false;
+    try {
+      const { invoke, running } = await this.#look();
+      // J2's `agentwhy` stands (WR4): only the npx form becomes the copy.
+      return invoke !== INSTALLED && (await copier(running).wouldPlace(project));
+    } catch {
+      return false;
+    }
+  }
+
+  async copyNode(): Promise<string | undefined> {
+    const { copier } = this.#options;
+    if (copier === undefined) return undefined;
+    try {
+      return await copier((await this.#look()).running).node(this.#options.workingDirectory);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** J2's answer, with the package this process runs from. */
+  async #look(): Promise<{ readonly invoke: string; readonly running: string | undefined }> {
     const { script, path, platform } = this.#options;
     const running = script === undefined ? undefined : await packageOf(script);
     const npx = published(running === undefined ? undefined : await versionIn(running));
-    if (running === undefined || path === undefined) return npx;
+    if (running === undefined || path === undefined) return { invoke: npx, running };
 
     for (const directory of path.split(delimiter)) {
       if (directory === '' || directory.split(sep).includes('node_modules')) continue;
       if (platform === 'win32') {
         const shim = await shimmed(directory);
-        if (shim !== undefined) return shim === running ? INSTALLED : npx;
+        if (shim !== undefined) return { invoke: shim === running ? INSTALLED : npx, running };
         continue;
       }
       const bin = await executable(join(directory, INSTALLED));
       // The first one found is the one a hook's shell runs, whichever package it is.
-      if (bin !== undefined) return (await packageOf(bin)) === running ? INSTALLED : npx;
+      if (bin !== undefined) return { invoke: (await packageOf(bin)) === running ? INSTALLED : npx, running };
     }
-    return npx;
+    return { invoke: npx, running };
   }
 
   async version(): Promise<string | undefined> {
@@ -60,6 +138,24 @@ export class NodeAgentwhyInvocation implements AgentwhyInvocation {
     const running = script === undefined ? undefined : await packageOf(script);
     return running === undefined ? undefined : versionIn(running);
   }
+}
+
+/** No copy was placed by this call: nothing to take back or to keep. */
+const NOTHING = async (): Promise<void> => {};
+
+/** Why a writer fell back to the `npx` form, in plain words, for the line it prints (WR3, WR7). */
+const REFUSED: Readonly<Record<Extract<CopyPlaced, { kind: 'refused' }>['reason'], string>> = {
+  'not-a-release': 'this agentwhy is not a release it can copy',
+  'not-served': 'this agentwhy, or the Node running it, belongs to this project or was not installed by npm or the plugin',
+  'unsafe-home': 'a folder under ~/.agentwhy is a link, not yours, or others can write to it',
+  mismatch: 'the copy of this version there no longer matches it, and is left as it is',
+  unwritable: 'the copy could not be written',
+  unquotable: 'its path cannot be written into a hook safely on this computer',
+};
+
+/** The line a writer prints where no copy is used. */
+function fellBack(reason: Extract<CopyPlaced, { kind: 'refused' }>['reason']): string {
+  return `agentwhy could not keep its own copy in your home folder (${REFUSED[reason]}), so this hook runs it through npx as before.`;
 }
 
 /**

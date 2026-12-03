@@ -62,6 +62,14 @@ export interface ReportPage {
    */
   readonly checkRuns?: boolean;
   /**
+   * `2026-11-25-what-a-hook-runs.md` WR10: the conversation's AI runs agentwhy's check through a copy of agentwhy that is `gone`, or,
+   * for Codex, one on a Node this run would not write (`unvouched`), and no other check of agentwhy's runs for it, read when the
+   * page was written. The page then promises no block: a gone copy is said as Settings says it, with Put it back; an unvouched
+   * one as a check agentwhy cannot vouch for, to set up again; `unknown`, its state could not be read, as a check agentwhy
+   * cannot say runs. Absent: not read, or runs.
+   */
+  readonly checkGone?: 'gone' | 'unvouched' | 'unknown';
+  /**
    * The title Claude Code gave the session (P4), as Conversations shows it under "What you asked". Only `start` reads
    * it, never under `--share`; it arrives past the redactor. Absent draws no "You asked".
    */

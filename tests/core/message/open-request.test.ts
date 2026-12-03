@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { openRequest } from '../../../src/core/message/open-request.ts';
+import { openRequest, updateRequest } from '../../../src/core/message/open-request.ts';
 import { APP_WORDS } from '../../../src/report/render/ui/words/app-words.ts';
 
 const PAGE = [
@@ -49,5 +49,27 @@ test('RO1: what the stopped page tells a person to write is the request, in ever
     const said = /[“„]([^”“]+)[”“]/.exec(APP_WORDS[lang]['live.stopped'] as string)?.[1];
     assert.ok(said !== undefined, lang);
     assert.notEqual(openRequest(said, []), undefined, said);
+  }
+});
+
+const UPDATE = [
+  'update agentwhy', 'Upgrade agentwhy.', 'update agent why', 'update $agentwhy', 'update /agentwhy please', '"update agentwhy"',
+  'zaktualizuj agentwhy', 'Uaktualnij agentwhy proszę', 'aktualisiere agentwhy bitte',
+];
+
+test('UF1: every phrase in three languages', () => {
+  for (const text of UPDATE) assert.equal(updateRequest(text, []), true, text);
+});
+
+test('UF1: a longer message, a question, a paste or a second line is no request', () => {
+  for (const text of ["update agentwhy's README", 'how do I update agentwhy', 'update agentwhy and fix the bug', 'please update agentwhy', 'update agentwhy report', 'update', 'update agentwhy\nnow']) {
+    assert.equal(updateRequest(text, []), false, text);
+  }
+  assert.equal(updateRequest('update agentwhy', [{ first: 1, last: 1 }]), false);
+});
+
+test('UF1: no phrase is on both lists', () => {
+  for (const text of [...UPDATE, ...PAGE, "open agentwhy's report", 'otwórz raport agentwhy']) {
+    assert.ok(openRequest(text, []) === undefined || !updateRequest(text, []), text);
   }
 });
