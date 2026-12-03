@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { StartCliCommand } from '../../../src/cli/commands/start-cli-command.ts';
+import { START_USAGE, StartCliCommand } from '../../../src/cli/commands/start-cli-command.ts';
 import type { StartOptions, StartOutcome } from '../../../src/report/start/session-start.ts';
 
 const NOW = Date.parse('2026-09-14T12:00:00Z');
@@ -117,4 +117,32 @@ test('--plugin arrives as the use case expects it, and is left out where it is n
   await command.execute(['--plugin', '--setup-first', '--session', 'sess-1']);
   await command.execute([]);
   assert.deepEqual([ran[0]?.plugin, ran[0]?.setupFirst, 'plugin' in (ran[1] ?? {})], [true, true, false]);
+});
+
+// `2026-11-25-update-agentwhy-from-the-chat.md` UF3: what the phrase runs asks the detached start what its page offers about updating.
+test('--update-asked arrives with --detach alone, and is left out where it is not given', async () => {
+  const ran: StartOptions[] = [];
+  const use = { run: async (options: StartOptions) => (ran.push(options), { outcome: 'written' as const, output: 'update: absent 0.11.0\nOpened: x\n' }) };
+  const command = new StartCliCommand({ start: use, detached: use, now: NOW });
+
+  const result = await command.execute(['--detach', '--setup-first', '--quiet', '--update-asked']);
+  await command.execute(['--detach', '--quiet']);
+  assert.deepEqual([ran[0]?.updateAsked, 'updateAsked' in (ran[1] ?? {})], [true, false]);
+  assert.deepEqual(result, { kind: 'completed', output: 'update: absent 0.11.0\nOpened: x\n', exitCode: 0 });
+
+  const alone = await command.execute(['--update-asked']);
+  assert.equal(alone.kind, 'usage-error');
+  // Fix round 1: the line is about this project's page, never a conversation's report or the plugin's run.
+  for (const args of [['--detach', '--update-asked', '--session', 'sess-1'], ['--detach', '--update-asked', '--plugin']]) {
+    assert.equal((await command.execute(args)).kind, 'usage-error', args.join(' '));
+  }
+  assert.equal(ran.length, 2, 'nothing runs');
+});
+
+// UF3 as amended: hooks of earlier releases run these words - never changed, a kind of the line only added.
+test('the phrase\'s contract with every later release: START_USAGE names --project <dir> and --update-asked', () => {
+  assert.match(START_USAGE, /\[--project <dir>\]/);
+  assert.match(START_USAGE, /\[--update-asked\]/);
+  assert.match(START_USAGE, /\n {2}--project <dir> /);
+  assert.match(START_USAGE, /\n {2}--update-asked /);
 });

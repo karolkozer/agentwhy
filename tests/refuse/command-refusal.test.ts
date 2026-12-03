@@ -5,6 +5,7 @@ import { strict as assert } from 'node:assert';
 import type { DirectoryEntry, DirectoryReader } from '../../src/ports/directory-reader.ts';
 import { FileAccessError } from '../../src/ports/file-access-error.ts';
 import { CommandRefusal } from '../../src/refuse/command-refusal.ts';
+import { copilotHookFile, copilotRefuseCommand } from '../../src/adapter/copilot/settings/copilot-hooks.ts';
 
 const shell = (command: string) =>
   JSON.stringify({ session_id: 's', cwd: '/work/app', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
@@ -129,4 +130,35 @@ test('LC4: a rule that is not for a dotted name or a file with an extension keep
   for (const [deny, command] of [['Read(**/.env*)', 'cat .ENV.LOCAL'], ['Read(*.pem)', 'cat Server.PEM'], ['Read(**/notes/plan.md)', 'cat notes/PLAN.md'], ['Read(~/.aws/**)', 'cat ~/.AWS/credentials']] as const) {
     assert.equal((await inProject(command, cwd, [deny]).decide(settingsOf(cwd))).kind, 'refuse', `${deny} ${command}`);
   }
+});
+
+// `2026-11-26-a-check-that-names-no-agentwhy.md` NA1: measured on 0.10.0 - `init --command 'node "/opt/tool/src/cli.ts"'`
+// wrote and approved Codex's check and said it blocks the same files, and `refuse --codex` found no project and let the
+// blocked file be read, with no message.
+test('NA1: Codex\'s check finds a project whose check runs the same invocation, however it names agentwhy', async () => {
+  const invoke = 'node "/opt/tool/src/cli.ts"';
+  const refusal = (computer: Readonly<Record<string, string>>) => new CommandRefusal({
+    input: { readAll: async () => JSON.stringify({ session_id: 's', cwd: '/work/app/src', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'cat ../canary.txt' }, turn_id: 't' }) },
+    files: {
+      readText: async (path) => {
+        if (path === '/work/app/.claude/settings.local.json') {
+          return JSON.stringify({ permissions: { deny: ['Read(canary.txt)'] }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: `${invoke} refuse --settings "$CLAUDE_PROJECT_DIR/.claude/settings.local.json"` }] }] } });
+        }
+        const text = computer[path];
+        if (text !== undefined) return text;
+        throw new FileAccessError('not-found', path);
+      },
+      readLines: () => { throw new FileAccessError('not-found', 'x'); },
+    },
+    directories: { kindOf: async (path) => { throw new FileAccessError('not-found', path); }, list: async () => [], modifiedAt: async () => 0 },
+    workingDirectory: '/work/app/src',
+    home: '/Users/someone',
+  });
+  const codex = (command: string) => ({ '/Users/someone/.codex/hooks.json': JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }] } }) });
+  assert.equal((await refusal(codex(`${invoke} refuse --codex`)).decide({ codex: true })).kind, 'refuse');
+  assert.equal((await refusal(codex(`${invoke} refuse --codex; exit $LASTEXITCODE`)).decide({ codex: true })).kind, 'refuse', 'as Windows writes it');
+  const copilot = { '/Users/someone/.copilot/hooks/agentwhy.json': JSON.stringify(copilotHookFile(copilotRefuseCommand(invoke))) };
+  assert.equal((await refusal(copilot).decide({ copilot: true })).kind, 'refuse', 'Copilot\'s check alike');
+  assert.deepEqual(await refusal({}).decide({ codex: true }), { kind: 'allow' }, 'with no check of the computer\'s own, as before');
+  assert.deepEqual(await refusal(codex('node "/opt/other/src/cli.ts" refuse --codex')).decide({ codex: true }), { kind: 'allow' }, 'another program\'s check is not its');
 });

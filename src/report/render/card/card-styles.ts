@@ -7,7 +7,6 @@
  */
 export const CARD_STYLE = String.raw`
 html,body{background:var(--card)}
-.bd{background:radial-gradient(900px 420px at 60% -140px,var(--glow) 0%,var(--glow-mid) 55%,var(--bg) 100%)}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer}
 code{font:500 12.5px var(--mono);background:var(--white-07);border:1px solid var(--white-10);border-radius:6px;padding:1px 7px;overflow-wrap:anywhere}
 #card{position:relative;z-index:1;padding:18px 22px;font-size:15px;line-height:1.5}
@@ -78,5 +77,11 @@ button.chip:hover{border-color:var(--white-32)}
 .tabs button[aria-current="true"] .n{background:var(--coral);color:var(--on-coral)}
 .end{display:inline-flex;align-items:center;gap:12px;min-width:0}#larger{width:30px;height:30px;border-radius:9px;text-align:center;font-size:20px;line-height:30px;color:var(--text-2);background:var(--white-05)}#larger:hover{color:var(--text);background:var(--white-10)}#larger[hidden]{display:none}
 :focus-visible{outline-color:var(--text)}
-@media (max-width:520px){.cell3{grid-template-columns:28px minmax(0,1fr)}.cell3>:nth-child(3){grid-column:2;justify-self:start}#card{padding:16px}.fact{font-size:19px}.tiles{grid-template-columns:1fr 1fr}.inside{margin-left:0}.row{grid-template-columns:28px minmax(0,1fr) auto}.row>.side:not(.at){grid-column:2}.moment{grid-template-columns:34px minmax(0,1fr)}.moment .look{grid-column:2;justify-self:start}.story{padding-left:20px}.stop::before{left:-20px}.story::before{left:5px}.box .inside{padding-left:18px}.tabs button{padding:8px 13px}}
+/* A conversation's card is one answer (CV4a): a small coral line, one sentence, the files, one box of what to do. */
+.kicker{display:flex;align-items:center;gap:10px;margin:6px 0 10px;font-size:11px;font-weight:650;letter-spacing:.16em;text-transform:uppercase;color:var(--coral)}
+.kicker::before{content:'';flex:none;width:22px;height:2px;border-radius:2px;background:var(--coral)}
+.fact.head{font-size:26px}.line{color:var(--text-2);margin:10px 0 0}
+.todo-box{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px 16px;margin-top:16px;padding:14px 16px;border:1px solid var(--white-10);border-radius:14px;background:var(--white-04)}
+.todo-box .kicker{margin:0 0 4px}.todo-box .kicker::before{display:none}.todo-box strong{display:block;font-weight:600}.todo-box .dim{margin:3px 0 0}
+@media (max-width:520px){.fact.head{font-size:21px}.cell3{grid-template-columns:28px minmax(0,1fr)}.cell3>:nth-child(3){grid-column:2;justify-self:start}#card{padding:16px}.fact{font-size:19px}.tiles{grid-template-columns:1fr 1fr}.inside{margin-left:0}.row{grid-template-columns:28px minmax(0,1fr) auto}.row>.side:not(.at){grid-column:2}.moment{grid-template-columns:34px minmax(0,1fr)}.moment .look{grid-column:2;justify-self:start}.story{padding-left:20px}.stop::before{left:-20px}.story::before{left:5px}.box .inside{padding-left:18px}.tabs button{padding:8px 13px}}
 `;

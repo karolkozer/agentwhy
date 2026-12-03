@@ -72,7 +72,18 @@
 // maintainer's machine, by values and counts alone: on every assistant line, always a string, an id on all but 63 and
 // `<synthetic>` on those; a subagent's transcript names its own model, 18 of 186 more than one value. The redacted corpus
 // holds a canary marker in the field, which is why only an id's shape is read as one.
-export const CONTRACT_VERSION = 18;
+// v19 (2026-11-28): which tools read the web, and a failed shell command's mark (`tools.ts`,
+// `.ai/specs/2026-11-28-an-install-after-a-page.md` IA2, IAB4, IAB10, IAB11, IAB13). `WebFetch` reads the page its `url`
+// names (IAB10: 3 probe runs, a helper's call read a local HTTPS page and its result held the page's words; IAB9: 828 calls in
+// the maintainer's transcripts) and `WebSearch` a search (442 calls); a shell line fetching an address off this machine is a
+// page read (IAB4: both steps `Bash` calls joined by `tool_use_id`, 62 of 62); the browsers' `navigate`, `get_page_text` and
+// `read_page` read a page (IAB13: 721, 67, 14 and 43, 13, 11 calls, `url` on every `navigate`). A shell command that ran and
+// ended with a non-zero code opens its result `Exit code N`, marked `is_error` (IAB11: 4 of 4 on Claude Code 2.1.308; none of
+// 13 calls its permission check or a hook stopped). Not in the committed corpus, so `web-step-tools` is verified for the names
+// and inputs alone. Amended 2026-11-29 before release (B17): `Bash`'s `run_in_background`, `true` on 256 of 31 628 calls in
+// 1 226 of the maintainer's transcripts, counted by key; 251 of their results carry no error mark and open with the runtime's
+// line that the command runs in the background, 5 are the permission check's stops - so such a result says only that it started.
+export const CONTRACT_VERSION = 19;
 
 export const VERIFIED_AGAINST = {
   claudeCode: '2.1.268',

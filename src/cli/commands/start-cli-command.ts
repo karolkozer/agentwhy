@@ -8,7 +8,7 @@ import { EXIT_CODE, type ExitCode } from '../exit-codes.ts';
 
 export const START_USAGE = `Usage: agentwhy start [--since <span | date>] [--out <dir>] [--policy <file> | --settings <file>]
                      [--no-open] [--serve | --no-serve | --detach] [--share] [--session <id>] [--setup-first] [--quiet]
-                     [--plugin]
+                     [--plugin] [--project <dir>] [--update-asked]
 
 Lists every session of the current directory's project on one page, writes a report for each
 session active inside the range, and opens the page. The page it opens is served from 127.0.0.1,
@@ -37,6 +37,9 @@ after 30 minutes with no request, or with Ctrl+C. The reports are files either w
                       because you said yes, as \`report --quiet\` does
   --plugin            this run is the agentwhy plugin's: where the project uses a newer agentwhy, its
                       pages say to update the plugin in Claude Code
+  --project <dir>     the project's folder, for a run started elsewhere - a hook's
+  --update-asked      with --detach: first say which release this is and what its page offers
+                      about updating, on one line - what the phrase "update agentwhy" runs
   -h, --help          this text
 `;
 
@@ -87,6 +90,7 @@ export class StartCliCommand implements CliCommand {
           quiet: { type: 'boolean', default: false },
           plugin: { type: 'boolean', default: false },
           detach: { type: 'boolean', default: false },
+          'update-asked': { type: 'boolean', default: false },
           help: { type: 'boolean', short: 'h', default: false },
         },
         strict: true,
@@ -112,6 +116,12 @@ export class StartCliCommand implements CliCommand {
     if (values.detach && (values.share || values['no-serve'] || values.serve === true)) {
       return { kind: 'usage-error', message: '--detach serves the page, and cannot be given with --share, --serve or --no-serve', usage: this.usage };
     }
+    // UF3: the line is said by the background start alone, which is what the phrase runs.
+    if (values['update-asked'] && !values.detach) return { kind: 'usage-error', message: '--update-asked is said by --detach alone', usage: this.usage };
+    // The line is about this project's page: never a conversation's report, nor the plugin's run, whose notice it does not name.
+    if (values['update-asked'] && (values.session !== undefined || values.plugin)) {
+      return { kind: 'usage-error', message: '--update-asked cannot be given with --session or --plugin', usage: this.usage };
+    }
     const detached = this.#dependencies.detached;
     if (values.detach && detached === undefined) return { kind: 'usage-error', message: '--detach is not available here', usage: this.usage };
 
@@ -130,6 +140,7 @@ export class StartCliCommand implements CliCommand {
       ...(values['setup-first'] ? { setupFirst: true } : {}),
       ...(values.quiet ? { quiet: true } : {}),
       ...(values.plugin ? { plugin: true } : {}),
+      ...(values['update-asked'] ? { updateAsked: true as const } : {}),
     });
     return { kind: 'completed', output: result.output, exitCode: EXIT_CODE_BY_OUTCOME[result.outcome] };
   }

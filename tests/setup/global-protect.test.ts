@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { agentwhyCodexEntries } from '../../src/adapter/codex/settings/codex-hooks.ts';
 import { approvalKey, approvalOf, entryHash } from '../../src/adapter/codex/settings/hook-approval.ts';
@@ -13,6 +13,9 @@ import { CodexMirror } from '../../src/setup/codex-mirror.ts';
 import { GlobalProtect } from '../../src/setup/global-protect.ts';
 import { GlobalSetup } from '../../src/setup/global-setup.ts';
 import { writeSession } from '../helpers/synthetic-session.ts';
+import type { AgentwhyInvocation } from '../../src/ports/agentwhy-invocation.ts';
+import { copyCommand } from '../../src/shared/agentwhy-copy.ts';
+import { fixedInvocation } from '../helpers/fixed-invocation.ts';
 
 interface World {
   /** Whether Codex is used on this computer (CK6, AO8). These tests default to yes. */
@@ -20,12 +23,15 @@ interface World {
   readonly interactive?: boolean;
   /** What each question at the terminal is answered: 0 yes, else no. */
   readonly answers?: readonly number[];
+  /** What a file of the person's own is given (WR4), and every project it was asked for. */
+  readonly writing?: (asked: (string | undefined)[]) => AgentwhyInvocation;
 }
 
 /** `agentwhy protect` as the composition root builds it, in a home a test names, with a trial that always runs. */
 function protectIn(home: string, world: World = {}) {
   const asked: string[] = [];
   const tried: Trial[] = [];
+  const projects: (string | undefined)[] = [];
   const answers = [...(world.answers ?? [])];
   const chooser: Chooser = {
     choose: async (heading) => {
@@ -44,7 +50,7 @@ function protectIn(home: string, world: World = {}) {
     interactive,
     workingDirectory: home,
     home,
-    invocation: { find: async () => 'agentwhy', version: async () => undefined },
+    invocation: world.writing?.(projects) ?? fixedInvocation('agentwhy'),
     codexOnThisComputer,
     trial: {
       run: async (trial: Trial) => {
@@ -56,7 +62,7 @@ function protectIn(home: string, world: World = {}) {
     refuseRuns: () => global.holds(),
     migrate: false,
   });
-  return { protect: new GlobalProtect({ global, codex, codexOnThisComputer }), asked, tried };
+  return { protect: new GlobalProtect({ global, codex, codexOnThisComputer }), asked, tried, projects };
 }
 
 const yes = (...paths: string[]) => ({ protect: paths, remove: false, yes: true });
@@ -200,4 +206,40 @@ test('where Codex is used, the write and the list say why Claude Code\'s file ho
   await none.protect.run(yes('.aws/credentials'));
   assert.doesNotMatch((await none.protect.list()).output, /Codex/);
   assert.doesNotMatch((await protectIn(await homeWith(t)).protect.list()).output, /Codex/, 'nor a list of nothing');
+});
+
+// `2026-11-25-what-a-hook-runs.md` WR4: Codex's check written by `agentwhy protect` runs the copy, and the copy is asked for no
+// project - the home folder is none (`which-project` V8), and a package installed under it is no project's own.
+test("the computer's Codex check runs the copy, asked for no project", async (t) => {
+  const home = await homeWith(t);
+  const copy = copyCommand('/opt/homebrew/bin/node', `${home}/.agentwhy/versions/@agentwhy/cli/0.11.0-3f9a1c2e/dist/cli.js`);
+  const { protect, tried, projects } = protectIn(home, {
+    writing: (asked) => ({ ...fixedInvocation('npx @agentwhy/cli@0.11.0'), forWriting: async (project) => (asked.push(project), { invoke: copy, undo: async () => {}, kept: async () => {} }) }),
+  });
+  const result = await protect.run(yes('.ssh/id_rsa'));
+  assert.equal(result.outcome, 'written', result.output);
+  assert.match(JSON.stringify(await userHooks(home)), /refuse --codex/);
+  assert.ok(tried.every((trial) => trial.commandLine.startsWith(copy)), 'AO14 tried the copy');
+  assert.deepEqual(projects, [undefined]);
+});
+
+// The final review's I1: what the computer's page and Uninstall ask go through GlobalProtect unchanged - whether the alerts and
+// the check run, their copy there (WR10), and whether the file holds them at all.
+test("a gone copy: the computer's switches read off through GlobalProtect, and Uninstall still finds both hooks", async (t) => {
+  const home = await homeWith(t, { 'node-bin/node': '' });
+  const gone = copyCommand(join(home, 'node-bin', 'node'), `${home}/.agentwhy/versions/@agentwhy/cli/0.11.0-aaaaaaaa/dist/cli.js`);
+  await mkdir(join(home, '.claude'), { recursive: true });
+  await writeFile(join(home, '.claude', 'settings.json'), JSON.stringify({ hooks: {
+    PreToolUse: [{ matcher: 'Bash|Read', hooks: [{ type: 'command', command: `${gone} refuse --everywhere` }] }],
+    Stop: [{ hooks: [{ type: 'command', command: `${gone} watch --everywhere` }] }],
+    SubagentStop: [{ hooks: [{ type: 'command', command: `${gone} watch --everywhere` }] }],
+  } }));
+  const files = new NodeFileSystem();
+  const global = new GlobalSetup({ files, directories: files, chooser: { choose: async () => undefined }, interactive: false, home, invocation: fixedInvocation('npx @agentwhy/cli@0.11.0') });
+  const protect = new GlobalProtect({ global, codex: { run: async () => assert.fail('no Codex here') }, codexOnThisComputer: async () => false });
+
+  assert.equal(await protect.alertsOn(), false);
+  assert.equal(await protect.refuseOn(), false);
+  assert.equal(await protect.alertsWritten(), true);
+  assert.equal(await protect.refuseWritten(), true);
 });

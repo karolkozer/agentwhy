@@ -5,6 +5,7 @@ import { SETTINGS_FILES } from '../../adapter/claude-code/contract/settings.ts';
 import { fileRulePathOf } from '../../adapter/claude-code/policy/deny-rules.ts';
 import { fileRulesIn, isDenied } from '../../adapter/claude-code/settings/deny-entries.ts';
 import { ADDED_LATER, holdsKeySwap, missingHookEntries, type AgentwhyHook } from '../../adapter/claude-code/settings/hook-entries.ts';
+import { FileAccessError } from '../../ports/file-access-error.ts';
 import type { FileReader } from '../../ports/file-reader.ts';
 import type { JsonObject } from '../../shared/json.ts';
 
@@ -13,14 +14,18 @@ export type SettingsRead = JsonObject | undefined | 'unreadable';
 
 /**
  * A settings file, read the way `init` reads it. Absent is an answer - a project nobody set up has none - and a file
- * that is not a JSON object is `unreadable`, so nothing is drawn from a guess about what it holds.
+ * that is not a JSON object is `unreadable`, so nothing is drawn from a guess about what it holds. A file there and not
+ * read - no permission, a folder of that name, a disk or a system that failed the read - is `unreadable` too, never absent
+ * (`2026-11-28-a-cloned-repos-hooks.md` CR1, `2026-11-17-a-test-for-the-kind.md` TK2). Only `not-found` is absent. No
+ * failure propagates: every caller answers `unreadable`, and a page built over many projects must not fail on one read
+ * (`EMFILE`, `EIO`), as none did before the port's failures were told apart.
  */
 export async function readSettingsFile(files: FileReader, path: string): Promise<SettingsRead> {
   let text: string;
   try {
     text = await files.readText(path);
-  } catch {
-    return undefined;
+  } catch (error) {
+    return error instanceof FileAccessError && error.failure === 'not-found' ? undefined : 'unreadable';
   }
   try {
     const settings: unknown = JSON.parse(text);

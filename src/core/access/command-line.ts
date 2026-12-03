@@ -105,6 +105,19 @@ export interface SimpleCommand {
    * every reader before this knew them; a reader that asks where a program's output went reads them here.
    */
   readonly redirects?: readonly Redirect[];
+  /**
+   * The group it stands in directly - `{ … }`, `( … )`, a function's body - and the one it closes (`}`) or whose output it is
+   * fed (`( … ) |`): for `lines-it-runs.ts` (`2026-11-25-what-else-a-shell-is-handed.md` WH2).
+   */
+  readonly scope?: Scope;
+  readonly group?: Scope;
+  /** What feeds it hands it its errors too: `|&`. */
+  readonly errorsToo?: true;
+}
+
+/** One group of a line, told from every other by being itself. */
+interface Scope {
+  readonly open: '{' | '(';
 }
 
 /** One redirection of a simple command: its operator, the descriptor written against it, and the word it names. */
@@ -124,6 +137,9 @@ interface OpenCommand {
   substituted?: true;
   takes?: true;
   redirects?: Redirect[];
+  scope?: Scope;
+  group?: Scope;
+  errorsToo?: true;
 }
 
 interface PendingHeredoc {
@@ -199,6 +215,11 @@ class CommandReader {
   #next: NextWord = 'argument';
   /** A redirection whose word is still to come (ER10). */
   #redirect: { readonly op: string; readonly fd?: string } | undefined;
+  /** A substitution stands in the word being read, so a redirection's word may be all its own (WH1). */
+  #took = false;
+  /** The groups still open, the innermost last, and the one a `)` just closed (WH2). */
+  readonly #scopes: Scope[] = [];
+  #closed: Scope | undefined;
 
   constructor(text: string) {
     this.#text = text;
@@ -238,11 +259,20 @@ class CommandReader {
         // `||` runs the next command where this one failed and hands it nothing; `|` and `|&` hand it what this printed.
         const pipe = following !== '|';
         this.#at += following === '|' || following === '&' ? 2 : 1;
+        this.#endWord();
+        // `( … ) 2>&1 |`: between the group and its pipe stands nothing but a redirection.
+        const group = operandsOf(this.#current).length === 0 ? this.#closed : undefined;
         this.#endCommand();
-        if (pipe) this.#current.piped = true;
+        if (pipe) {
+          this.#current.piped = true;
+          if (group !== undefined) this.#current.group = group;
+          if (following === '&') this.#current.errorsToo = true;
+        }
       } else if (ENDS_A_COMMAND.has(character)) {
         this.#at += 1;
         this.#endCommand();
+        if (character === '(') this.#scopes.push({ open: '(' });
+        if (character === ')' && this.#scopes.at(-1)?.open === '(') this.#closed = this.#scopes.pop();
       } else {
         this.#word += character;
         this.#at += 1;
@@ -278,6 +308,7 @@ class CommandReader {
   /** FN17: a substitution's commands, each marked as one, and the command around it marked as taking their output. */
   #substituted(inner: string): void {
     this.#current.takes = true;
+    this.#took = true;
     this.#simples.push(...new CommandReader(inner).read().map((simple) => ({ ...simple, substituted: true as const })));
   }
 
@@ -387,11 +418,18 @@ class CommandReader {
 
   #endWord(): void {
     const word = this.#word;
+    const took = this.#took;
     this.#word = '';
-    if (word === '') return;
+    this.#took = false;
+    if (word === '') {
+      // `>$(mktemp) -c`: the redirection's word is the substitution's, and the next word is not.
+      if (took) this.#redirect = undefined;
+      return;
+    }
 
     const next = this.#next;
     this.#next = 'argument';
+    if (word === '{' && next === 'argument' && this.#current.words.length === 0) this.#scopes.push({ open: '{' });
     // A reserved word where the command begins is the shell's own structure, never the program it runs.
     if (next === 'argument' && this.#current.words.length === 0 && OPENING_WORDS.has(word)) return;
     // `for name do …`: right after a loop's name `do` is reserved, and the command after it begins there. Codex wrote every
@@ -416,6 +454,7 @@ class CommandReader {
     // A `<<` with no marker before the command ended opens nothing, nor a redirection with no word.
     this.#next = 'argument';
     this.#redirect = undefined;
+    this.#closed = undefined;
 
     const command = this.#current;
     // A pipe whose next command starts on the next line, or after `(`, still feeds that command.
@@ -423,8 +462,45 @@ class CommandReader {
     if (command.words.length === 0) return;
     const program = command.words.find((word) => !ASSIGNMENT.test(word));
     if (program !== undefined) command.program = program;
+    if (program === '}' && this.#scopes.at(-1)?.open === '{') {
+      const group = this.#scopes.pop();
+      if (group !== undefined) command.group = group;
+    }
+    const scope = this.#scopes.at(-1);
+    if (scope !== undefined) command.scope = scope;
     this.#simples.push(command);
   }
+}
+
+/**
+ * A command's program and the words it is given: no assignment before it, and no word of a redirection - neither the one it
+ * names nor the descriptor written against it, which every other reader keeps among `words` (WH1).
+ */
+export function operandsOf(simple: Pick<SimpleCommand, 'words' | 'redirects'>): string[] {
+  const left = [...(simple.redirects ?? [])];
+  const plain: string[] = [];
+  for (let at = 0; at < simple.words.length; at += 1) {
+    const word = simple.words[at] ?? '';
+    const next = left[0];
+    if (next?.fd !== undefined && word === next.fd && simple.words[at + 1] === next.target) {
+      left.shift();
+      at += 1;
+    } else if (next !== undefined && next.fd === undefined && word === next.target) left.shift();
+    else plain.push(word);
+  }
+  const program = plain.findIndex((word) => !ASSIGNMENT.test(word));
+  return program === -1 ? [] : plain.slice(program);
+}
+
+/** A descriptor of the command's own output, by a path. */
+const OWN_OUTPUT = new Set(['/dev/stdout', '/dev/fd/1', '/proc/self/fd/1']);
+const OWN_ERRORS = new Set(['/dev/stderr', '/dev/fd/2', '/proc/self/fd/2']);
+
+/** Whether what a command prints goes to a file, a device or its errors, and not to its output (WH2): `> f`, `&> f`, `>&2`. */
+export function sendsAway(simple: Pick<SimpleCommand, 'redirects'>, errorsToo = false): boolean {
+  return (simple.redirects ?? []).some(({ op, fd, target }) =>
+    op.includes('>') && (fd === undefined || fd === '1') && !(op.endsWith('&') && (target === '1' || (errorsToo && target === '2'))) &&
+    !OWN_OUTPUT.has(target) && !(errorsToo && OWN_ERRORS.has(target)));
 }
 
 /**

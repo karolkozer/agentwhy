@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { USER_PROMPT_SUBMIT } from '../adapter/claude-code/contract/hooks.ts';
 import { SETTINGS_FILES } from '../adapter/claude-code/contract/settings.ts';
 import { atRoot, fileRulePathOf, placed, placeOfProjectPath, projectPathOfPlace, projectRead, toPattern } from '../adapter/claude-code/policy/deny-rules.ts';
+import { goneCopies } from '../adapter/claude-code/settings/copy-present.ts';
 import { denyEntriesFor, fileRulesIn, isDenied, withDenyEntries, withoutDenyEntries } from '../adapter/claude-code/settings/deny-entries.ts';
 import {
   installedHooks,
@@ -11,6 +12,7 @@ import {
   runningInvocation,
   withHookEntries,
   pinnedOlderThan,
+  pinnedVersions,
   withHooksPinnedTo,
   withHooksReading,
   withoutAgentwhyHooks,
@@ -29,14 +31,19 @@ import { DEFAULT_POLICY } from '../core/policy/default-policy.ts';
 import type { AgentwhyInvocation } from '../ports/agentwhy-invocation.ts';
 import type { Asker } from '../ports/asker.ts';
 import type { Chooser } from '../ports/chooser.ts';
+import type { CopyUsers } from '../ports/copy-users.ts';
+import type { DirectoryReader } from '../ports/directory-reader.ts';
 import { FileAccessError } from '../ports/file-access-error.ts';
 import type { FileReader } from '../ports/file-reader.ts';
 import type { FileWriter } from '../ports/file-writer.ts';
 import type { MultiChooser } from '../ports/multi-chooser.ts';
+import { copiesNamed, copyOf } from '../shared/agentwhy-copy.ts';
 import { parseJsonObject, type JsonObject } from '../shared/json.ts';
-import { plainVersion } from '../shared/plain-version.ts';
+import { isOlder, plainVersion } from '../shared/plain-version.ts';
 import { printable } from '../shared/printable.ts';
+import { settleCopy } from './settle-copy.ts';
 import { notAProject, type NotAProject } from './not-a-project.ts';
+import { repeated } from './repeated.ts';
 import { patternsIn, patternsOf, type Patterns } from './protected-patterns.ts';
 
 export interface SetupOptions {
@@ -88,8 +95,14 @@ export interface SetupOptions {
   readonly copilot?: boolean;
 }
 
-/** The options with the command settled: what every hook written in this run runs (J1). */
-type Settled = SetupOptions & { readonly invoke: string };
+/**
+ * The options with the command settled: what every hook written in this run runs (J1) - and `said`, the line
+ * `AgentwhyInvocation.forWriting` gave where no copy could be used, printed with what was written (WR4).
+ */
+type Settled = SetupOptions & { readonly invoke: string; readonly said?: string };
+
+/** The command a run writes its hooks with, and - where a copy was placed for it - how to take that copy back (WR3 as amended). */
+type Writing = { readonly invoke: string; readonly said?: string; readonly undo?: () => Promise<void>; readonly kept?: () => Promise<void> };
 
 /** Which settings file this run reads and writes (R4, R4g). */
 export type SettingsTarget = 'local' | 'shared';
@@ -126,6 +139,13 @@ export interface ProjectSetupDependencies {
   readonly realHome?: string;
   /** How this agentwhy runs, for a hook nothing else names a command for (J1 step 3, J2). */
   readonly invocation: AgentwhyInvocation;
+  /**
+   * `2026-11-25-what-a-hook-runs.md` WR10: where a copy a hook of the person's own runs is looked for. A copy that is gone is never
+   * repeated, and an update puts its hooks back on `forWriting()`'s answer. Absent: every copy is read as there.
+   */
+  readonly directories?: DirectoryReader;
+  /** WR11: where a project whose own file now runs a copy is recorded, after the write. Absent: none is. */
+  readonly copyUsers?: CopyUsers;
   /** The system this runs on, `win32` on Windows, where `refuse` runs on Claude Code's `PowerShell` too (`2026-10-12-powershell-on-windows.md` PW5). */
   readonly platform?: string;
 }
@@ -237,16 +257,39 @@ export class ProjectSetup implements SetupUseCase {
       };
     }
     const settings = read.kind === 'object' ? read.settings : {};
-    const settled: Settled = { ...options, invoke: options.invoke ?? (await this.#invocation(directory)) };
-    if (options.remove) return this.#remove(settings, path, where, settled);
+    // A removal writes no hook, so it asks for no copy: it reads the hooks there by what runs them.
+    if (options.remove) return this.#remove(settings, path, where, { ...options, invoke: options.invoke ?? (await this.#invocation(directory, target, 'reading')).invoke });
+    const { undo, kept, ...writing } = options.invoke === undefined ? await this.#invocation(directory, target, 'writing') : { invoke: options.invoke };
+    const settled: Settled = { ...options, ...writing };
+    let wrote = false;
+    try {
+      const result = await this.#chosenAndInstalled(settings, { directory, target, path, where, before: read.kind === 'object' ? read.text : undefined }, settled);
+      wrote = result.outcome === 'written' && (await this.#names(path, settled.invoke));
+      return result;
+    } finally {
+      // WR3 as amended: a copy placed for this run before its question goes back where no hook was written with it, and is
+      // placed again where one was and another run took it back meanwhile.
+      await settleCopy({ ...(undo === undefined ? {} : { undo }), ...(kept === undefined ? {} : { kept }) }, wrote);
+    }
+  }
 
-    const chosen = await this.#whatToDo(options, await this.#alreadyRunning(directory));
+  async #chosenAndInstalled(settings: JsonObject, place: SetupPlace, settled: Settled): Promise<SetupResult> {
+    const chosen = await this.#whatToDo(settled, await this.#alreadyRunning(place.directory));
     if (chosen === undefined) return { outcome: 'declined', output: 'Nothing was written.\n' };
 
-    const protect = await this.#patternsToProtect(options, await this.#protectedNow(directory), chosen.protect);
+    const protect = await this.#patternsToProtect(settled, await this.#protectedNow(place.directory), chosen.protect);
     if (protect === undefined) return { outcome: 'declined', output: 'Nothing was written.\n' };
 
-    return this.#install(settings, { directory, target, path, where, before: read.kind === 'object' ? read.text : undefined }, settled, chosen, protect);
+    return this.#install(settings, place, settled, chosen, protect);
+  }
+
+  /** Whether the settings file now holds a command run with `invoke`, as JSON writes it inside a string. */
+  async #names(path: string, invoke: string): Promise<boolean> {
+    try {
+      return (await this.#dependencies.files.readText(path)).includes(`${JSON.stringify(invoke).slice(1, -1)} `);
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -262,7 +305,20 @@ export class ProjectSetup implements SetupUseCase {
       return { outcome: 'refused', output: `${where} ${read.kind === 'broken' ? 'is not a JSON object' : 'could not be read'}, so nothing was written. Fix it, and try again.\n` };
     }
     const settings = read.kind === 'object' ? read.settings : {};
-    const invoke = options.invoke ?? (await this.#keySwapInvocation(directory));
+    const writing: Writing = options.invoke === undefined ? await this.#keySwapInvocation(directory, on) : { invoke: options.invoke };
+    let wrote = false;
+    try {
+      const result = await this.#switched(directory, path, where, settings, on, options, writing);
+      wrote = result.outcome === 'written' && on;
+      return result;
+    } finally {
+      // WR3 as amended: a copy placed for this run before its question goes back where the switch was not written on with it.
+      await settleCopy(writing, wrote);
+    }
+  }
+
+  async #switched(directory: string, path: string, where: string, settings: JsonObject, on: boolean, options: SetupOptions, writing: Writing): Promise<SetupResult> {
+    const { invoke, said: why } = writing;
     const olderInstall = on && runsKeySwap(settings, invoke) && lacksKeySwapWriteCheck(settings, invoke);
     // Off takes out any entry of the switch, a write check left alone too (WK1); on asks whether keys are swapped after a call.
     if ((on ? runsKeySwap(settings, invoke) : holdsKeySwap(settings, invoke)) === on && !olderInstall) return { outcome: 'unchanged', output: `${where} ${on ? 'already hides keys' : 'does not hide keys'}: nothing changed.\n` };
@@ -277,16 +333,17 @@ export class ProjectSetup implements SetupUseCase {
     const consent = await this.#consent(options, on ? 'Write it?' : 'Remove it?', plan);
     if (typeof consent !== 'string') return consent;
     const said = consent === 'asked' ? '' : `${plan.join('\n')}\n\n`;
+    let noted: boolean;
     try {
       await this.#dependencies.files.ensureDirectory(directory);
-      await this.#dependencies.files.writeText(path, `${JSON.stringify(next, null, 2)}\n`);
+      noted = await this.#writeSettings(path, `${JSON.stringify(next, null, 2)}\n`);
     } catch (error) {
       if (!(error instanceof FileAccessError)) throw error;
       return { outcome: 'unwritable', output: `${said}${where} could not be written.\n` };
     }
     return {
       outcome: 'written',
-      output: `${said}${olderInstall
+      output: `${said}${why === undefined ? '' : `${why}\n`}${unnoted(noted)}${olderInstall
         ? 'agentwhy now also refuses a write that would put the placeholder over a key.'
         : on
         ? 'Keys agentwhy recognises are now hidden from your AI in what a tool returns. It does not cover a command that fails, a file attached with @, a key encoded or split, or a password of no known format.'
@@ -295,40 +352,67 @@ export class ProjectSetup implements SetupUseCase {
   }
 
   /**
-   * J1, where `--command` names none: the command the project's agentwhy hooks already run, the local file first, so
-   * a hook written now runs the way they do (R42); else the way this agentwhy runs. Asked once, before anything is
-   * written, and the finder only where the files say nothing.
-   */
-  /**
-   * KR1: what the switch's line runs - what the project's hooks run, unless they are pinned to a release older than this
+   * KR1: what the switch's line runs - what the person's own hooks run, unless they are pinned to a release older than this
    * agentwhy. Such a release answers `hide-keys` with a usage error and exit 2, which the AI would read after every call.
-   * Found on a project pinned to 0.3.5.
+   * Found on a project pinned to 0.3.5. Always the person's own file (KRD1), so a copy where one is used (WR4); taking the
+   * switch out writes no hook and places none.
    */
-  async #keySwapInvocation(directory: string): Promise<string> {
-    const running = await this.#invocation(directory);
-    return pinnedOlderThan(running, await this.#dependencies.invocation.version()) ? this.#dependencies.invocation.find() : running;
+  async #keySwapInvocation(directory: string, on: boolean): Promise<Writing> {
+    const running = await this.#invocation(directory, 'local', on ? 'writing' : 'reading');
+    if (!pinnedOlderThan(running.invoke, await this.#dependencies.invocation.version(), this.#dependencies.home)) return running;
+    return on ? this.#dependencies.invocation.forWriting(this.#dependencies.workingDirectory) : { invoke: await this.#dependencies.invocation.published() };
   }
 
-  async #invocation(directory: string): Promise<string> {
-    for (const file of [SETTINGS_FILES.local, SETTINGS_FILES.shared]) {
-      const read = await this.#read(join(directory, file));
-      const running = read.kind === 'object' ? runningInvocation(read.settings) : undefined;
-      if (running !== undefined) return running;
-    }
-    return this.#dependencies.invocation.find();
+  /**
+   * J1, where `--command` names none: the command the agentwhy hooks of the file written already run, so a hook written now
+   * runs the way they do (R42); else the way this agentwhy runs. Asked once, before anything is written, and the finder only
+   * where the file says nothing.
+   *
+   * `2026-11-25-what-a-hook-runs.md` WR5, WR6: each file in its own form. The person's own file repeats its own hooks alone -
+   * never the shared file's, which another computer's setup chose - and only `agentwhy`, the pinned `npx` form or a copy in
+   * the person's own home (`isRepeatable`); else, for a hook being written, the copy (`forWriting`, WR4). The shared file is
+   * read on other computers, where no home of this one is: it repeats `agentwhy` or the pinned `npx` form of its own, and is
+   * otherwise given the published form - never a copy. `reading`: a removal, which writes no hook and places no copy. A copy is
+   * repeated only with the Node this run would write (`repeated`): a file the AI can write could name another.
+   */
+  async #invocation(directory: string, target: SettingsTarget, purpose: 'writing' | 'reading'): Promise<Writing> {
+    const { home, invocation, workingDirectory } = this.#dependencies;
+    const read = await this.#read(join(directory, SETTINGS_FILES[target]));
+    const running = read.kind === 'object' ? runningInvocation(read.settings, home) : undefined;
+    if (running !== undefined && (target === 'local' ? purpose === 'reading' || (await repeated(running, home, invocation, this.#dependencies.directories)) : copyOf(running) === undefined)) return { invoke: running };
+    if (target === 'shared' || purpose === 'reading') return { invoke: await invocation.published() };
+    return invocation.forWriting(workingDirectory);
   }
 
   /**
    * `init --update` (`nothing-updates-by-itself.md` U7): every agentwhy hook in either file pinned to an older release is
    * pinned to this one's, after the same consent as any run (R7). Nothing is installed, removed or protected, and a hook
    * that was never pinned stays as it is - pinning one is `init` writing a hook (J1), not an update.
+   *
+   * `2026-11-25-what-a-hook-runs.md` WR8, WR9: every hook of today moves, the ones that run everywhere first - the computer's
+   * `~/.claude/settings.json`, then the project's own file, both of the person's own and so given the copy kept in the home
+   * folder (WR4), this release's `npx` form among them; then the shared file, its version alone (WR6). The copy is asked for
+   * once, before anything is read for it, and taken back where no hook was written with it (WR3 as amended).
    */
   async #update(directory: string, options: SetupOptions): Promise<SetupResult> {
     const version = await this.#dependencies.invocation.version();
     if (version === undefined || plainVersion(version) === undefined) {
       return { outcome: 'unchanged', output: `This agentwhy${version === undefined ? '' : ` (${version})`} is not a release, so there is nothing to update to.\n` };
     }
+    const writing = await this.#dependencies.invocation.forWriting(this.#dependencies.workingDirectory);
+    let copied = false;
+    try {
+      const result = await this.#updated(directory, options, version, writing);
+      copied = result.copied;
+      return result.result;
+    } finally {
+      await settleCopy(writing, copied);
+    }
+  }
 
+  async #updated(directory: string, options: SetupOptions, version: string, writing: Writing): Promise<{ readonly result: SetupResult; readonly copied: boolean }> {
+    const { home } = this.#dependencies;
+    const copy = copyOf(writing.invoke, home) === undefined ? undefined : writing.invoke;
     const changes: {
       readonly path: string;
       readonly where: string;
@@ -337,44 +421,78 @@ export class ProjectSetup implements SetupUseCase {
       readonly changed: readonly PinChange[];
       /** KR1: the release the switch's own line was pinned to, where an update moves it. */
       readonly switchFrom?: string;
+      /** A file of the person's own, written with `copy` (WR4). */
+      readonly own: boolean;
     }[] = [];
-    for (const file of [SETTINGS_FILES.local, SETTINGS_FILES.shared]) {
-      const path = join(directory, file);
-      const where = `${SETTINGS_FILES.directory}/${file}`;
+    const places = [
+      // WR9: the computer's hooks run in every project, so they come first. Not a project's file: one that cannot be read is left
+      // as it is - the notice did not read it either - and the project's own update goes on.
+      { path: join(home, SETTINGS_FILES.directory, SETTINGS_FILES.shared), where: `~/${SETTINGS_FILES.directory}/${SETTINGS_FILES.shared}`, own: true, computer: true },
+      { path: join(directory, SETTINGS_FILES.local), where: `${SETTINGS_FILES.directory}/${SETTINGS_FILES.local}`, own: true, computer: false },
+      { path: join(directory, SETTINGS_FILES.shared), where: `${SETTINGS_FILES.directory}/${SETTINGS_FILES.shared}`, own: false, computer: false },
+    ];
+    /** A file of the person's own runs this release through `npx`: what the notice offered to move where a copy could be kept. */
+    let npxHere = false;
+    /** A file of the person's own runs an older copy, and no copy could be had to move it to. */
+    let olderCopy = false;
+    for (const { path, where, own, computer } of places) {
       const read = await this.#read(path);
+      if (computer && read.kind !== 'object') continue;
       // One file that cannot be read stops the whole update: half an update would leave the two files on two releases.
       if (read.kind === 'broken' || read.kind === 'unreadable') {
-        return { outcome: 'refused', output: `${where} ${read.kind === 'broken' ? 'is not a JSON object' : 'could not be read'}, so nothing was written.\n` };
+        return { copied: false, result: { outcome: 'refused', output: `${where} ${read.kind === 'broken' ? 'is not a JSON object' : 'could not be read'}, so nothing was written.\n` } };
       }
       if (read.kind !== 'object') continue;
-      const { settings: next, changed, switchFrom } = withHooksPinnedTo(read.settings, version);
-      if (changed.length > 0 || switchFrom !== undefined) changes.push({ path, where, text: read.text, next, changed, ...(switchFrom === undefined ? {} : { switchFrom }) });
+      npxHere ||= own && pinnedVersions(read.settings).includes(version);
+      // An older copy moves only to another copy: where none could be had it stays, and that is the reason said.
+      olderCopy ||= own && copy === undefined
+        && pinnedVersions(read.settings, home).filter((one) => isOlder(one, version)).length > pinnedVersions(read.settings).filter((one) => isOlder(one, version)).length;
+      // The shared file is read on other computers: no copy, and none read there as a version (WR6).
+      // WR10: a hook of the person's own whose copy is gone runs again, on what this run writes - its copy, else the published form.
+      const directories = this.#dependencies.directories;
+      const gone = own && directories !== undefined ? await goneCopies(read.settings, home, directories) : new Set<string>();
+      const restore = gone.size === 0 ? undefined : { gone, to: writing.invoke };
+      const { settings: next, changed, switchFrom } = own ? withHooksPinnedTo(read.settings, version, copy, home, restore) : withHooksPinnedTo(read.settings, version);
+      if (changed.length > 0 || switchFrom !== undefined) changes.push({ path, where, text: read.text, next, changed, own, ...(switchFrom === undefined ? {} : { switchFrom }) });
     }
     if (changes.length === 0) {
-      return { outcome: 'unchanged', output: `Nothing to update: no hook here runs a release of agentwhy older than ${version}.\n` };
+      // WR4: where the notice offered the copy and none could be kept, why - else the offer would come back unexplained.
+      const why = copy === undefined && (npxHere || olderCopy) && writing.said !== undefined ? `${writing.said}\n` : '';
+      const nothing = olderCopy
+        ? `Nothing was updated: hooks here run an older copy of agentwhy kept in your home folder, and they move only to a copy of ${version}, which could not be kept there.`
+        : `Nothing to update: no hook here runs a release of agentwhy older than ${version}.`;
+      return { copied: false, result: { outcome: 'unchanged', output: `${why}${nothing}\n` } };
     }
+    const runsCopy = (change: (typeof changes)[number]): boolean => copy !== undefined && change.own && (change.changed.some((one) => one.copy) || change.switchFrom !== undefined);
+    const usesCopy = changes.some(runsCopy);
 
+    const moved = (from: string, toCopy: boolean, restored = false): string =>
+      // WR10: a hook whose copy was gone is put back, said as that.
+      restored ? `${from}, its copy gone -> ${version}${toCopy ? ', its own copy again' : ''}`
+        : !toCopy ? `${from} -> ${version}` : from === version ? `${from}, now its own copy` : `${from} -> ${version}, its own copy`;
     const plan = [
       `agentwhy init --update will pin agentwhy's hooks to ${version}:`,
       '',
-      ...changes.flatMap(({ where, changed, switchFrom }) => [
-        `  ${where}`,
+      ...changes.flatMap((change) => [
+        `  ${change.where}`,
         // The event is a key of a file that may have come with a clone: shown through `printable`, like its rules.
         // 26: `watch (UserPromptSubmit)` is 24 characters, and the version needs a space after it.
-        ...changed.map(({ hook, event, from }) => `    ${`${hook} (${printable(event)})`.padEnd(26)}${from} -> ${version}`),
-        ...(switchFrom === undefined ? [] : [`    ${KEY_SWAP_COMMAND.padEnd(26)}${switchFrom} -> ${version}`]),
+        ...change.changed.map(({ hook, event, from, copy: toCopy, restored }) => `    ${`${hook} (${printable(event)})`.padEnd(26)}${moved(from, toCopy, restored === true)}`),
+        ...(change.switchFrom === undefined ? [] : [`    ${KEY_SWAP_COMMAND.padEnd(26)}${moved(change.switchFrom, runsCopy(change))}`]),
       ]),
       '',
-      '  Nothing else in either file changes. Each file is rewritten as two-space JSON.',
+      ...(usesCopy && copy !== undefined ? ['  "Its own copy" is a copy of agentwhy kept in your home folder, which those hooks now run:', `    ${copy}`, ''] : []),
+      '  Nothing else in these files changes. Each file is rewritten as two-space JSON.',
     ];
     const consent = await this.#consent(options, 'Update it?', plan);
-    if (typeof consent !== 'string') return consent;
+    if (typeof consent !== 'string') return { copied: false, result: consent };
     const said = consent === 'asked' ? '' : `${plan.join('\n')}\n\n`;
 
     const written: (typeof changes)[number][] = [];
+    let noted = true;
     for (const change of changes) {
       try {
-        await this.#dependencies.files.writeText(change.path, `${JSON.stringify(change.next, null, 2)}\n`);
+        noted = (await this.#writeSettings(change.path, `${JSON.stringify(change.next, null, 2)}\n`)) && noted;
         written.push(change);
       } catch (error) {
         // Found by a review: the file written before this one stayed written, and the project ran two releases. By a
@@ -385,16 +503,23 @@ export class ProjectSetup implements SetupUseCase {
         const ahead = stuck.filter((where) => where !== change.where);
         const cut = stuck.includes(change.where) ? ` ${change.where} may be cut short: it could not be put back as it was.` : '';
         return {
-          outcome: 'unwritable',
-          output: stuck.length === 0
-            ? `${said}${change.where} could not be written, so nothing was changed.\n`
-            : ahead.length === 0
-              ? `${said}${change.where} could not be written.${cut}\n`
-              : `${said}${change.where} could not be written, and ${ahead.join(' and ')} could not be put back: it runs agentwhy ${version} now, and ${change.where} does not.${cut} Run agentwhy init --update again once ${change.where} can be written.\n`,
+          // A file left on the new release may name the copy: it is kept where one could not be put back.
+          copied: usesCopy && ahead.length > 0,
+          result: {
+            outcome: 'unwritable',
+            output: stuck.length === 0
+              ? `${said}${change.where} could not be written, so nothing was changed.\n`
+              : ahead.length === 0
+                ? `${said}${change.where} could not be written.${cut}\n`
+                : `${said}${change.where} could not be written, and ${ahead.join(' and ')} could not be put back: it runs agentwhy ${version} now, and ${change.where} does not.${cut} Run agentwhy init --update again once ${change.where} can be written.\n`,
+          },
         };
       }
     }
-    return { outcome: 'written', output: `${said}Updated: from your AI's next reply, the hooks here run agentwhy ${version}.\n` };
+    // WR4: where no copy could be kept, the line saying why, as every writer prints it.
+    const why = writing.said !== undefined && changes.some((change) => change.own) ? `${writing.said}\n` : '';
+    const where = usesCopy ? ' Your own settings run its own copy, kept in your home folder.' : '';
+    return { copied: usesCopy, result: { outcome: 'written', output: `${said}${why}${unnoted(noted)}Updated: from your AI's next reply, the hooks here run agentwhy ${version}.${where}\n` } };
   }
 
   /**
@@ -411,7 +536,7 @@ export class ProjectSetup implements SetupUseCase {
     for (const { path, where, text } of files) {
       if (await this.#holds(path, text)) continue;
       try {
-        await this.#dependencies.files.writeText(path, text);
+        await this.#writeSettings(path, text);
       } catch {
         stuck.push(where);
       }
@@ -420,6 +545,17 @@ export class ProjectSetup implements SetupUseCase {
   }
 
   /** Whether a file holds exactly this text: a write that failed before it opened the file left it as it was. */
+  /**
+   * Every settings write here: after it succeeded, each copy the text names is recorded against this project's folder (WR11), so
+   * Uninstall knows which projects may run it. A write that threw records nothing. Whether the project was noted - true where
+   * nothing was to be - so the run can say it where it could not be (`UNNOTED`).
+   */
+  async #writeSettings(path: string, text: string): Promise<boolean> {
+    await this.#dependencies.files.writeText(path, text);
+    const users = this.#dependencies.copyUsers;
+    return users === undefined || (await users.record(this.#dependencies.workingDirectory, copiesNamed(text, this.#dependencies.home)));
+  }
+
   async #holds(path: string, text: string): Promise<boolean> {
     try {
       return (await this.#dependencies.files.readText(path)) === text;
@@ -625,15 +761,16 @@ export class ProjectSetup implements SetupUseCase {
     const otherWhere = `${SETTINGS_FILES.directory}/${otherFile}`;
     const tookOut = moving.length > 0 && other.kind === 'object' ? { path: join(directory, otherFile), where: otherWhere, text: other.text } : undefined;
     let writing = where;
+    let noted = true;
     try {
       await this.#dependencies.files.ensureDirectory(directory);
       if (tookOut !== undefined) {
         writing = otherWhere;
         const { settings: without } = withoutAgentwhyHooks(otherSettings, options.invoke, moving);
-        await this.#dependencies.files.writeText(tookOut.path, `${JSON.stringify(without, null, 2)}\n`);
+        noted = await this.#writeSettings(tookOut.path, `${JSON.stringify(without, null, 2)}\n`);
         writing = where;
       }
-      await this.#dependencies.files.writeText(path, `${JSON.stringify(next, null, 2)}\n`);
+      noted = (await this.#writeSettings(path, `${JSON.stringify(next, null, 2)}\n`)) && noted;
     } catch (error) {
       // Found by a review: only the file a hook moved out of was put back, and a write that failed part way - a full or
       // read-only disk - may have cut this one short, as `#update` already knew. A file this run created is not
@@ -651,7 +788,9 @@ export class ProjectSetup implements SetupUseCase {
       const cut = writing === where && stuck.includes(where) ? ` ${where} may be cut short: it could not be put back as it was.` : '';
       return { outcome: 'unwritable', output: `${refused}${said}${writing} could not be written${after}.${cut}\n` };
     }
-    return { outcome: 'written', output: `${refused}${said}${whatHappensNow(missing, unwanted, denyToWrite.length, where, before !== undefined)}` };
+    // WR4: where no copy could be used, the line saying so - only where a hook was written with that command.
+    const why = options.said === undefined || entries.length === 0 ? '' : `${options.said}\n`;
+    return { outcome: 'written', output: `${refused}${said}${why}${unnoted(noted)}${whatHappensNow(missing, unwanted, denyToWrite.length, where, before !== undefined)}` };
   }
 
   /**
@@ -689,8 +828,9 @@ export class ProjectSetup implements SetupUseCase {
     if (typeof consent !== 'string') return consent;
     const said = consent === 'asked' ? '' : `${plan.join('\n')}\n\n`;
 
+    let noted: boolean;
     try {
-      await this.#dependencies.files.writeText(path, `${JSON.stringify(next, null, 2)}\n`);
+      noted = await this.#writeSettings(path, `${JSON.stringify(next, null, 2)}\n`);
     } catch (error) {
       if (!(error instanceof FileAccessError)) throw error;
       return { outcome: 'unwritable', output: `${said}${where} could not be written.\n` };
@@ -709,6 +849,7 @@ export class ProjectSetup implements SetupUseCase {
         `${said}Removed${removed === 0 ? '' : `: ${count(removed, 'hook command')}`}${rulesRemoved === 0 ? '' : `${removed === 0 ? ': ' : ', '}${count(rulesRemoved, 'deny rule')}`}.`,
         rulesRemoved === 0 && rules.length > 0 ? `The ${count(rules.length, 'deny rule')} in that file stayed; agentwhy init --remove lists them to pick from at a terminal.` : '',
         halfBlocked,
+        unnoted(noted).trimEnd(),
         'To set it up again: agentwhy init',
         '',
       ]
@@ -857,6 +998,17 @@ export class ProjectSetup implements SetupUseCase {
  * changed hook, a hook added on an event that had none and a deny rule added all applied from the next reply, with no
  * restart. A file created during a session was not measured, so for one this run creates, only what is certain is said.
  */
+/**
+ * The final review's MUST (T7 N1): a project whose own file now runs a copy, and that `~/.agentwhy/copy-users.jsonl` could not be
+ * appended to, is not known to Uninstall: run from another project it could take that copy away (WR11). Said, with the way back.
+ */
+const UNNOTED = 'agentwhy could not note this project in ~/.agentwhy/copy-users.jsonl, so an Uninstall run from another project may take away the copy its hooks run. To note it, run this setup again.';
+
+/** `UNNOTED` as a line of the output where the project could not be noted; nothing where it was. */
+function unnoted(noted: boolean): string {
+  return noted ? '' : `${UNNOTED}\n`;
+}
+
 function whatHappensNow(installed: readonly AgentwhyHook[], stopped: readonly AgentwhyHook[], rules: number, where: string, existed: boolean): string {
   return [
     existed ? "Done. Claude Code applies it from your AI's next reply." : 'Done. Claude Code picks it up when the next session starts.',

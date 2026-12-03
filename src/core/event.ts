@@ -90,6 +90,24 @@ export interface ToolDescription {
   readonly as: 'recorded' | 'current';
 }
 
+/**
+ * The call read the web - a page, or a search - and the address it named, where it named one
+ * (`2026-11-28-an-install-after-a-page.md` IA2). Set by the adapter from its tool profile, so a tool no profile says reads the
+ * web is never one, and a format whose profiles say nothing has none (IAD6). **Raw content**: an address may hold a user, a
+ * password or a query, which `shownAddress` leaves out.
+ */
+export interface WebStep {
+  readonly kind: 'page' | 'search';
+  readonly address?: string;
+}
+
+/**
+ * The runtime marked a result an error, where the record says so and no refusal is recorded (`2026-11-28-an-install-after-a-page.md`
+ * IAB11): `exited` - its text opens with the runtime's own line of a process's exit code, so the command ran and ended with it;
+ * `unsaid` - no such line, so what ended it the record does not say (Claude Code's permission check marks its stops so too).
+ */
+export type ResultError = 'exited' | 'unsaid';
+
 export interface ToolEvent {
   readonly id: ToolUseId;
   readonly agentId: AgentId;
@@ -129,6 +147,13 @@ export interface ToolEvent {
   readonly mcp?: McpTool;
   /** See `ToolDescription`: for a tool the adapter does not know, where a description of it was found. */
   readonly description?: ToolDescription;
+  /** See `WebStep`: the call read a web page or searched the web, as its adapter's profile says. */
+  readonly web?: WebStep;
+  /**
+   * The runtime ran the call in the background, so its result says only that it started and not how it ended
+   * (`2026-11-28-an-install-after-a-page.md` B17). Set by the adapter from its tool profile; absent elsewhere.
+   */
+  readonly background?: true;
   /**
    * For a call that writes a file: the text it puts in, as written - never its path, and never the text an edit takes
    * out, since a value only there was in the file already (`2026-09-15-where-the-value-went.md` R7). **Raw content.**
@@ -191,6 +216,8 @@ export interface EventResult {
    * file's own lines alone - which file the cell showed - never for a name, a value or what one command printed.
    */
   readonly cellText?: string;
+  /** See `ResultError`: the runtime marked this result an error. Absent where it did not, or the format keeps no such mark. */
+  readonly failed?: ResultError;
   /** The marker that made this a blocked call, in the provider's vocabulary, when there was one. */
   readonly denialKind?: string;
   /** Who refused it, where the marker is one the adapter knows (WS2). Absent on a call nothing refused. */

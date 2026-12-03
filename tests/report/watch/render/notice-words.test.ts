@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { Redactor } from '../../../../src/core/redaction/redactor.ts';
 import { cleanInstruction } from '../../../../src/report/watch/render/instruction-words.ts';
 import { NOTICE_BUDGET, NoticeWordsRenderer, turnWords, type WayIn } from '../../../../src/report/watch/render/notice-words.ts';
@@ -402,5 +403,16 @@ test('RO8: the agent is asked to say the phrase on the first quiet turn, and onl
     assert.match(cleanInstruction(keys, true), /"open agentwhy".*"otwórz agentwhy".*"öffne agentwhy"/);
     assert.doesNotMatch(cleanInstruction(keys), /open agentwhy/);
     assert.equal(cleanInstruction(keys, false), cleanInstruction(keys));
+  }
+});
+
+// `2026-11-25-update-agentwhy-from-the-chat.md` UF9: a person learns *update agentwhy* on the setup's Done and in Settings alone -
+// no chat line gains it, in any language it is answered in.
+test('UF9: no chat line names update agentwhy - neither the line nor the agent\'s own sentence', () => {
+  for (const file of ['notice-words.ts', 'instruction-words.ts']) {
+    const source = readFileSync(new URL('../../../../src/report/watch/render/' + file, import.meta.url), 'utf8').normalize('NFC').toLowerCase().replaceAll('\u00a0', ' ');
+    for (const phrase of ['update agentwhy', 'upgrade agentwhy', 'zaktualizuj agentwhy', 'uaktualnij agentwhy', 'aktualisiere agentwhy']) {
+      assert.ok(!source.includes(phrase), file + ': ' + phrase);
+    }
   }
 });

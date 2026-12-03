@@ -9,7 +9,8 @@ import type { Redacted } from '../../core/redaction/redacted.ts';
 import type { AlertThreshold } from '../watch/agent-alert.ts';
 import type { CleanMode, NoticeChannel, SaidAs } from '../watch/notice-choices.ts';
 import type { RulesRead } from '../../adapter/claude-code/settings/hook-entries.ts';
-import type { Behind, PluginBehind } from '../../setup/behind.ts';
+import type { CommandMoment } from '../../adapter/claude-code/settings/project-commands.ts';
+import type { Behind, Pins, PluginBehind, UpdatePlace } from '../../setup/behind.ts';
 import type { FoundDefault } from '../../setup/global-defaults.ts';
 import type { Tally } from '../report-model.ts';
 import type { IndexCheck, RowProject } from '../check/check-lines.ts';
@@ -90,6 +91,55 @@ export interface IndexSettings {
    * such lists to read, and on a shared page.
    */
   readonly told?: Readonly<Record<SettingsFile, readonly string[] | 'unreadable'>>;
+  /**
+   * `2026-11-28-a-cloned-repos-hooks.md` CR1-CR4: the commands this project's own files make Claude Code run that are not
+   * agentwhy's - its hooks, its status line, its MCP servers - read with every build. Absent on a shared page, on the
+   * computer's, and where the read failed: never an empty list in place of one not read.
+   */
+  readonly commands?: ProjectCommands;
+}
+
+/**
+ * CR1-CR4: one command a project's files make Claude Code run. No raw value is carried: the line is scanned, a remote
+ * server's address is not carried at all, and a server's settings by name alone.
+ */
+export interface ProjectCommand {
+  readonly kind: 'hook' | 'status-line' | 'server';
+  /** The file that holds it: `.claude/settings.json`, `.claude/settings.local.json` or `.mcp.json`. */
+  readonly file: Redacted;
+  readonly when: CommandMoment;
+  readonly event?: Redacted;
+  readonly matcher?: Redacted;
+  readonly name?: Redacted;
+  /** The programs the line runs, by base name; empty where none is named like one - drawn as *a command*. */
+  readonly programs: readonly Redacted[];
+  /** The line, scanned; absent for a remote server. */
+  readonly line?: Redacted;
+  readonly remote?: true;
+  /** A server's environment and header names. */
+  readonly names: readonly Redacted[];
+  /** CR4: a key in the line, the address, or any value of its settings - said by a mark, never shown. */
+  readonly holdsKey: boolean;
+}
+
+/** CR1: what a project's files run, and what of them could not be read (TK2: never said as nothing). */
+export interface ProjectCommands {
+  readonly entries: readonly ProjectCommand[];
+  /** Files there and not read - not JSON, not an object, or refused by the port. */
+  readonly unreadable: readonly Redacted[];
+  /** Entries of the files read that are no command agentwhy could read. */
+  readonly unread: number;
+  /**
+   * The review of 2026-11-28: each settings file that sets an environment for every command, by its names - its values
+   * reach the scanner alone (CR4). Absent where none does.
+   */
+  readonly environment?: readonly ProjectEnvironment[];
+}
+
+export interface ProjectEnvironment {
+  readonly file: Redacted;
+  readonly names: readonly Redacted[];
+  readonly holdsKey: boolean;
 }
 
 /** The Notifications panel's state: what holds now, and what each of the two levels of answer says. */
@@ -148,6 +198,11 @@ export interface IndexHooks {
    * read, and then no page names the phrase.
    */
   readonly openFromChat?: OpenFromChatHere;
+  /**
+   * `2026-11-25-update-agentwhy-from-the-chat.md` UF9: for which AI *update agentwhy* is answered here, read as `openFromChat` is
+   * against the release that first answers it. Absent where it was not read, and then no page names that phrase.
+   */
+  readonly updateFromChat?: OpenFromChatHere;
   /** RO11: for which AI its entry is missing while agentwhy's alerts run without it. Absent where it was not read. */
   readonly openFromChatMissing?: OpenFromChatHere;
   readonly refuse: SettingsFile | false;
@@ -167,10 +222,23 @@ export interface IndexHooks {
    */
   readonly behind?: Behind;
   /**
+   * `2026-11-25-update-agentwhy-from-the-chat.md` UF3: what the hooks are pinned to besides what is behind - the release serving,
+   * a newer one, a form naming none - for what `start --update-asked` says where no notice is drawn. Absent where not read, and where
+   * a settings file it reads - the shared one, the computer's, Codex's hooks - does not parse: then not known (L021).
+   */
+  readonly pins?: Pins;
+  /**
    * `agentwhy-as-a-plugin.md` AP13: the agentwhy plugin serving this page runs an older release than these hooks are
    * pinned to. Read only in a run the plugin started (`start --plugin`); absent anywhere else.
    */
   readonly pluginBehind?: PluginBehind;
+  /**
+   * `2026-11-25-what-a-hook-runs.md` WR10: a hook of the person's own runs a copy of agentwhy that is gone, so it checks nothing and
+   * every call goes through. `places`: every place Put it back writes - the update's one write, behind one window - in the order
+   * it writes them; `to`, the release serving the page, for the command a page without its server shows. Absent where every copy
+   * a hook runs is there, and where nothing here knows the home folder.
+   */
+  readonly gone?: { readonly places: readonly UpdatePlace[]; readonly to?: string };
   /**
    * `2026-10-02-codex-approves-its-own-hook.md` AO3: whether agentwhy's check runs in Codex without asking. `on` is
    * verified - the entries in the person's `~/.codex/hooks.json`, each approved with the hash of the entry as it

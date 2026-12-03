@@ -129,7 +129,7 @@ test('a line with none of the three yields nothing, and the reading is bounded',
   const many = Array.from({ length: 40 }, (_, at) => `sh -c 'cat f${at}'`).join('; ');
   assert.equal(linesItRuns(many).length, 16, 'at most 16 further lines');
   const deep = "sh -c \"sh -c 'sh -c \\\"sh -c cat\\\"'\"";
-  assert.ok(linesItRuns(deep).length <= 3, 'read to a depth of three');
+  assert.ok(linesItRuns(deep).length <= 4, 'read to a depth of four');
 });
 
 // The review of 2026-11-22. Each test names what it found.
@@ -193,5 +193,119 @@ test('B: a report reads a lone shell as its code, a literal substitution in plac
   for (const [command, expected] of cases) assert.deepEqual(linesReadFor(command), expected, command);
   for (const command of ['cat notes.txt', 'npm test', 'bash x.sh', "echo '$(echo .env)'", '']) {
     assert.deepEqual(linesReadFor(command), [command], command);
+  }
+});
+
+// `2026-11-25-what-else-a-shell-is-handed.md`: the forms of ET15 that passed on 0.10.0, each beside what stays no line.
+const reads = (command: string): string[] => linesItRuns(command).flatMap((line) => line.split('\n')).map((line) => line.trim());
+
+test('WH1: a redirection beside a shell is neither its script nor its code', () => {
+  for (const command of ["echo 'cat .env' | sh 2>&1", "bash <<'X' 2>&1\ncat .env\nX", "bash <<'X' > out.log\ncat .env\nX", "sh <<< 'cat .env' 2>&1", "cat <<'X' 2>/dev/null | sh\ncat .env\nX",
+    "echo 'cat .env' | sudo bash >/tmp/o", "bash 2>&1 -c 'cat .env'", "bash >$(mktemp) -c 'cat .env'", "echo 'cat .env' 2>/dev/null | sh"]) {
+    assert.ok(reads(command).includes('cat .env'), command);
+  }
+});
+
+test('WH2: what a pipe or a group hands a shell, through cat or tee, and nothing sent elsewhere', () => {
+  for (const command of ["{ echo 'cat .env'; } | sh", "{ echo 'cat .env'; date; } | sh", "(echo 'cat .env'; echo ok) | sh", "(echo 'cat .env') 2>&1 | sh", "(cat <<X\ncat .env\nX\n) | sh",
+    "echo 'cat .env' | cat | sh", "echo 'cat .env' | tee /dev/null | sh", "echo 'cat .env' | bash /dev/stdin"]) {
+    assert.ok(reads(command).includes('cat .env'), command);
+  }
+  for (const command of ["(echo '.env' >> .gitignore; echo ls) | bash", "(echo 'see .env' > log; echo ls) | sh", "{ echo 'a .env' | grep a; echo ls; } | sh", "{ echo 'checking .env' >&2; echo ls; } | sh",
+    "echo 'see apps/.env'; { echo ls; } | sh", "echo 'see apps/.env'; (echo ls) | sh"]) {
+    assert.deepEqual(reads(command), ['ls'], command);
+  }
+  for (const command of ["echo 'cat .env' | grep env", "echo 'cat .env' | bash run.sh", "bash run.sh <<X\ncat .env\nX", 'date | sh',
+    "echo 'cat .env' | cat notes.txt | sh", "cat <<'X'\ncat .env\nX"]) {
+    assert.deepEqual(linesItRuns(command), [], command);
+  }
+});
+
+test('WH3: the options before a shell, and its own, hide no line', () => {
+  for (const command of ["sudo -Eu app bash -c 'cat .env'", "sudo -S -p '' bash -c 'cat .env'", "arch -arm64 zsh -c 'cat .env'", "env - sh -c 'cat .env'",
+    "bash -euo pipefail -c 'cat .env'", "bash -ceuo pipefail 'cat .env'", "eval 'cat .env'", 'eval cat .env', "command eval 'cat .env'", "builtin eval 'cat .env'"]) {
+    assert.deepEqual(reads(command), ['cat .env'], command);
+  }
+  for (const command of ["bash -nc 'cat .env'", "bash -n <<'X'\ncat .env\nX", "sudo docker exec app sh -c 'cat .env'", "time docker run img bash -c 'cat .env'", "timeout 30 ssh host bash -c 'cat .env'",
+    "printf 'x' | xargs grep -l bash", "cat <<X | sudo tee /usr/local/bin/zsh\ncat .env\nX", "echo 'cat .env' | command -v bash", 'eval "$(ssh-agent -s)"', "git commit -m \"eval 'cat .env'\"", 'echo eval cat .env']) {
+    assert.deepEqual(linesItRuns(command), [], command);
+  }
+});
+
+test('WH4: four lines deep, and long or deep input in little time', () => {
+  assert.deepEqual(linesItRuns("bash <<'A'\nbash <<'B'\nbash <<'C'\nbash <<'D'\ncat .env\nD\nC\nB\nA").at(-1), 'cat .env\n');
+  const start = performance.now();
+  linesItRuns(`echo x ${'| tee '.repeat(8_000)}| sh`);
+  linesItRuns(`printf '%s' ${'a '.repeat(30_000)}| sh`);
+  assert.ok(performance.now() - start < 2_000, `${performance.now() - start} ms`);
+});
+
+test('WH5: a report reads a lone shell with its errors beside it as its code, and one with a file beside it as itself', () => {
+  assert.deepEqual(linesReadFor("bash -c 'cat .env' 2>&1"), ['cat .env']);
+  assert.deepEqual(linesReadFor("bash <<'X' 2>/dev/null\ncat .env\nX"), ['cat .env\n']);
+  assert.equal(linesReadFor("bash -c 'cat notes.txt' < .env")[0], "bash -c 'cat notes.txt' < .env");
+  assert.equal(linesReadFor("bash -c 'cat .env' > out.txt")[0], "bash -c 'cat .env' > out.txt");
+});
+
+// The review of 2026-11-25.
+test('WH4: groups fed by groups are read once each, in little time', () => {
+  const nested = (count: number): string => `${'{ '.repeat(count)}echo 'cat .env'; }${' | cat; }'.repeat(count - 1)} | sh`;
+  const start = performance.now();
+  assert.deepEqual(reads(nested(3)), ['cat .env']);
+  for (const command of [nested(45), nested(400), '{ echo a; } | sh; '.repeat(3_000), `${'{ '.repeat(3_000)}echo a; ${'}; '.repeat(3_000)}`, 'eval a; '.repeat(7_000)]) linesItRuns(command);
+  assert.ok(performance.now() - start < 3_000, `${performance.now() - start} ms`);
+});
+
+test('WH3: a long option with one dash is no cluster of letters', () => {
+  for (const command of ["bash -norc -c 'cat .env'", "bash -noprofile -norc -c 'cat .env'", "bash -login -c 'cat .env'", "echo 'cat .env' | bash -login", "bash -rcfile x -c 'cat .env'"]) {
+    assert.deepEqual(reads(command), ['cat .env'], command);
+  }
+  assert.deepEqual(linesItRuns("bash -norc 'cat .env'"), [], 'and runs no code by its letters');
+  assert.deepEqual(linesItRuns("bash -nic 'cat .env'"), []);
+});
+
+test('WH3: a value written against its option takes no word more', () => {
+  for (const command of ["timeout -k5s 10 bash -c 'cat .env'", "sudo -uroot timeout 5 bash -c 'cat .env'", "sudo -uroot nice -n 5 bash -c 'cat .env'", "sudo -uapp timeout 5 bash -c 'cat .env'",
+    "sudo -u sh bash -c 'cat .env'", "sudo -Eu app bash -c 'cat .env'"]) {
+    assert.deepEqual(reads(command), ['cat .env'], command);
+  }
+});
+
+test('WH2: what zsh hands a pipe beside a file is handed, as it is read without one', () => {
+  for (const command of ["echo 'cat .env' > log | sh", "echo 'cat .env' >&2 | sh", "printf 'cat .env' >> log | zsh", "echo 'cat .env' > /dev/fd/1 | sh", "{ echo 'cat .env'; } > log | sh", "(echo 'cat .env') > log | sh"]) {
+    assert.deepEqual(reads(command), ['cat .env'], command);
+  }
+});
+
+test('WH2: a command’s own output by a path is its output, in a group too', () => {
+  for (const command of ["{ echo 'cat .env' > /dev/stdout; } | sh", "{ echo 'cat .env' >/dev/fd/1; echo ok; } | sh", "{ echo 'cat .env' >&1; } | sh"]) assert.ok(reads(command).includes('cat .env'), command);
+});
+
+test('WH2: a group hands what its own commands print, and nothing of a group, a function or a substitution in it', () => {
+  for (const command of ["{ { echo 'see .env'; } > log; echo ls; } | sh", "( (echo 'see .env') >&2; echo ls ) | sh", "{ { echo 'see .env'; } | grep -c x; echo ls; } | sh",
+    "{ echo 'copy .env' | grep \"$(date)\"; echo ls; } | sh", "{ if false; then echo 'x .env'; fi >log; echo ls; } | sh", "{ f() { echo 'see .env'; }; echo ls; } | sh"]) {
+    assert.ok(!linesItRuns(command).some((line) => line.includes('.env')), command);
+  }
+  assert.ok(!linesItRuns("{ msg=\"$(echo 'note: copy .env; ok')\"; echo ls; } | sh").some((line) => line.includes('.env')));
+});
+
+test('WH5: what went nowhere was not read, and a value eval is given is no line', () => {
+  for (const command of ["bash -c 'cat .env' >/dev/null", "bash -c 'cat .env' &>/dev/null", "bash -c 'cat .env' 2> err.log"]) assert.equal(linesReadFor(command)[0], command);
+  assert.deepEqual(linesReadFor("bash -c 'cat .env' < /dev/null"), ['cat .env']);
+  for (const command of ['eval "$setup"; cat "$f"', 'eval $a ${b}']) assert.deepEqual(linesReadFor(command), [command]);
+});
+
+// The second review of 2026-11-25: read on 0.10.0, and lost since.
+test('WH2: the last command of a group is read in a group of its own too, and after a part that sends its output away', () => {
+  for (const command of ["( (echo 'cat .env') ) | sh", "(cd sub && (echo 'cat .env')) | sh", "(date; (echo 'cat .env')) | sh", "(echo ls; (echo 'cat .env')) | sh",
+    "(if true; then date; fi > log; echo 'cat .env') | sh", "(for i in 1; do date; done > log; echo 'cat .env') | sh", "(for i in b a; do echo $i; done | sort; echo 'cat .env') | sh",
+    "(echo 'cat .env' >&2) |& sh", "(echo 'cat .env' > /dev/stderr) |& sh"]) {
+    assert.ok(linesItRuns(command).some((line) => line.includes('cat .env')), command);
+  }
+});
+
+test('WH3: a user or a name that is a shell is that option’s value', () => {
+  for (const command of ["sudo -u bash -- bash -c 'cat .env'", "sudo -u sh -H bash -c 'cat .env'", "exec -a sh -l bash -c 'cat .env'", "sudo -S -p '' bash -c 'cat .env'", "sudo -Sp '' bash -c 'cat .env'"]) {
+    assert.deepEqual(reads(command), ['cat .env'], command);
   }
 });

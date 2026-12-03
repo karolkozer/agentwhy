@@ -9,8 +9,8 @@
  * Three shapes, each a reading of the shell's own grammar and never a list of programs that read:
  *
  * - **ET15** the code a shell is handed: after `-c` (alone or among other letters, `-lc`), on standard input from `echo` or
- *   `printf` of literal words, or from a heredoc or a here-string - where the shell is handed no script file - and the line
- *   `env -S` splits.
+ *   `printf` of literal words, or from a heredoc or a here-string - where the shell is handed no script file - through `cat` or
+ *   `tee` and out of a group (`2026-11-25-what-else-a-shell-is-handed.md`), what `eval` is given, and the line `env -S` splits.
  * - **ET16** the line with each substitution whose whole command is `echo` or `printf` of literal words replaced by what it
  *   prints: `cat $(echo .env)` reads `.env`. Anything else in a substitution (`$(cat list.txt)`, `$(date)`) stays what R21 says
  *   it is, a value built while the line runs, and the body of a quoted heredoc stays the literal text the shell hands on.
@@ -23,7 +23,7 @@
  * while the line runs, a name read from a file.
  */
 
-import { backtickedText, basename, closingParenthesis, commandsRead, type SimpleCommand } from './command-line.ts';
+import { backtickedText, basename, closingParenthesis, commandsRead, operandsOf, sendsAway, type SimpleCommand } from './command-line.ts';
 import { RUNS_CODE, SHELLS } from './shell-place.ts';
 
 /**
@@ -35,8 +35,14 @@ const POSIX_SHELLS: ReadonlySet<string> = new Set([...SHELLS].filter((shell) => 
 /** A shell's option word that makes it read its line from standard input: `-s` alone or among others. */
 const READS_STANDARD_INPUT = /^-[a-zA-Z]*s[a-zA-Z]*$/;
 
-/** A shell's options that take the word after them as their value, so that word is no script and no code. */
-const SHELL_OPTIONS_WITH_A_VALUE = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file']);
+/** bash's long options, which it takes with one dash too: no cluster of letters (WH3). */
+const LONG_OPTION = /^-(?:login|norc|noprofile|noediting|posix|restricted|verbose|debugger|protected|wordexp|help|version|dump-strings|dump-po-strings|pretty-print)$/;
+
+/** A shell's option word that makes it read its line and run none of it: `-n` alone or among others (WH3). */
+const RUNS_NOTHING = /^-[a-zA-Z]*n[a-zA-Z]*$/;
+
+/** A shell's options that take the word after them as their value, so that word is no script and no code: `-euo pipefail`. */
+const SHELL_OPTIONS_WITH_A_VALUE = /^[-+][a-zA-Z]*[oO]$/;
 
 /**
  * Programs that run the command after them, each with its options that take a value. `env` and `sudo` also take assignments
@@ -50,15 +56,20 @@ const RUNS_THE_REST = new Map<string, ReadonlySet<string>>([
   ['nice', new Set(['-n', '--adjustment'])],
   ['time', new Set()],
   ['command', new Set()],
+  ['builtin', new Set()],
   ['exec', new Set(['-a'])],
   ['stdbuf', new Set(['-i', '-o', '-e'])],
+  ['arch', new Set(['-e', '-d'])],
 ]);
+
+/** How many commands a pipe is followed back through to what feeds it (WH2). */
+const LONGEST_PIPE = 16;
 
 /** Programs that move the line to another folder, whose further lines start with them. */
 const MOVES = new Set(['cd', 'pushd']);
 
 /** How deep a line inside a line is read: `sh -c "sh -c 'cat .env'"` is two. */
-const MOST_DEPTH = 3;
+const MOST_DEPTH = 4;
 
 /** How many further lines one line may yield; past this the rest is not read. */
 const MOST_LINES = 16;
@@ -82,7 +93,7 @@ const PLAIN_WORD = /^[A-Za-z0-9._/~+@=,:%-]+$/;
  * `2026-11-22-ahead-of-them.md` B) - is answered without being read, since `correlate` asks this of every command of every
  * conversation a page draws.
  */
-const MAY_RUN_MORE = /\$\(|`|(?:^|[\s;&|(/])(?:sh|bash|zsh|dash|ksh|env|curl|https?|xhs?)(?=[\s;&|)<]|$)/;
+const MAY_RUN_MORE = /\$\(|`|(?:^|[\s;&|(/])(?:sh|bash|zsh|dash|ksh|env|eval|curl|https?|xhs?)(?=[\s;&|)<]|$)/;
 
 /** `$HOME` or `${HOME}` opening a path: the home directory, written as `~` in the line that prints the file. */
 const HOME_VARIABLE = /^\$(?:HOME|\{HOME\})(?=\/|$)/;
@@ -139,7 +150,12 @@ function loneShellCode(line: string): string | undefined {
   const commands = commandsRead(line);
   const [only] = commands;
   if (commands.length !== 1 || only === undefined || only.program === undefined || only.piped === true || only.takes === true) return undefined;
-  const words = only.words.slice(only.words.indexOf(only.program));
+  // A file beside it is the shell's own input or where its output went, which its code alone would lose, and what went
+  // nowhere was not read (WH5): only its errors, beside its output or nowhere, and no input at all.
+  const beside = ({ op, fd, target }: { readonly op: string; readonly fd?: string; readonly target: string }): boolean =>
+    op.includes('>') ? fd === '2' && /^(?:\d|-|\/dev\/null)$/.test(target) : target === '/dev/null';
+  if (!(only.redirects ?? []).every(beside)) return undefined;
+  const words = operandsOf(only);
   const shell = shellAt(words);
   if (shell === undefined) return undefined;
   const handed = codeOrScript(words.slice(shell + 1));
@@ -147,32 +163,28 @@ function loneShellCode(line: string): string | undefined {
   return !handed.script && words.length === shell + 1 ? only.stdin : undefined;
 }
 
-/** One line's further lines, one layer deep. */
+/** One line's further lines, one layer deep, each once. */
 function furtherLines(line: string): string[] {
   const literal = withLiteralSubstitutions(line);
   const commands = commandsRead(line);
-  return [
-    ...(literal === line ? [] : [literal]),
-    ...commands.flatMap((simple, at) => {
-      const before = commands.slice(0, at).filter((each) => each.substituted === simple.substituted);
-      const moved = (further: string): string => movedTo(before, further);
-      return [
-        ...linesHandedToAShell(simple, before),
-        ...splitStrings(simple),
-        ...filesHandedByAt(simple).map(sendingLine),
-      ].map(moved);
-    }),
-  ];
+  const found = new Set<string>(literal === line ? [] : [literal]);
+  // The `cd` and `pushd` commands written before, at the line's own level and at its substitutions'.
+  const moves: { readonly own: string[]; readonly substituted: string[] } = { own: [], substituted: [] };
+  for (const [at, simple] of commands.entries()) {
+    if (found.size > MOST_LINES) break;
+    const before = simple.substituted === true ? moves.substituted : moves.own;
+    const further = [...linesHandedToAShell(simple, commands, at), ...linesEvaluated(simple), ...splitStrings(simple), ...filesHandedByAt(simple).map(sendingLine)];
+    for (const each of new Set(further)) found.add(movedTo(before, each));
+    if (simple.program !== undefined && MOVES.has(basename(simple.program))) before.push(simple.words.slice(simple.words.indexOf(simple.program)).map(asWritten).join(' '));
+  }
+  return [...found];
 }
 
 /**
  * `further` started with the `cd` and `pushd` commands written before it at its own level, so it is judged where it runs.
  * A folder named by a variable stays one (`cd "$D"`), which the place reader takes as a folder it does not know (FN6).
  */
-function movedTo(before: readonly SimpleCommand[], further: string): string {
-  const moves = before
-    .filter((each) => each.program !== undefined && MOVES.has(basename(each.program)))
-    .map((each) => each.words.slice(each.words.indexOf(each.program as string)).map(asWritten).join(' '));
+function movedTo(moves: readonly string[], further: string): string {
   return moves.length === 0 ? further : [...moves, further].join(' && ');
 }
 
@@ -186,35 +198,117 @@ function asWritten(word: string): string {
 // ET15 ------------------------------------------------------------------------------------------------------------------
 
 /** The line a shell runs in `simple`, or none: after `-c`, or on its standard input where it is handed no script. */
-function linesHandedToAShell(simple: SimpleCommand, before: readonly SimpleCommand[]): string[] {
-  if (simple.program === undefined) return [];
-  const words = simple.words.slice(simple.words.indexOf(simple.program));
+function linesHandedToAShell(simple: SimpleCommand, commands: readonly SimpleCommand[], at: number): string[] {
+  const words = operandsOf(simple);
   const shell = shellAt(words);
   if (shell === undefined) return [];
 
   const handed = codeOrScript(words.slice(shell + 1));
   if (handed.code !== undefined) return [handed.code];
   if (handed.script) return [];
-  if (simple.stdin !== undefined) return [simple.stdin];
-  if (simple.piped !== true) return [];
+  const fed = fedText(commands, at, 0);
+  return fed === undefined ? [] : [fed];
+}
+
+/** What `eval` is given, joined by spaces as the shell joins it; none where a substitution's output is among its words. */
+function linesEvaluated(simple: SimpleCommand): string[] {
+  const words = operandsOf(simple);
+  const at = ['command', 'builtin'].includes(basename(words[0] ?? '')) ? 1 : 0;
+  if (words[at] !== 'eval' || simple.takes === true) return [];
+  const given = words.slice(at + 1);
+  // A variable's value is a line nobody here knows, and no line to read in its place.
+  if (given.every((word) => /^\$(?:\w+|\{[^}]*\}|[@*])$/.test(word))) return [];
+  return [given.join(' ')];
+}
+
+/** The text a command reads on standard input, where the line holds it: a heredoc, a here-string, a pipe, a group's output. */
+function fedText(commands: readonly SimpleCommand[], at: number, depth: number): string | undefined {
+  const simple = commands[at];
+  if (simple === undefined || depth > LONGEST_PIPE) return undefined;
+  if (simple.stdin !== undefined) return simple.stdin;
+  if (simple.piped !== true) return undefined;
+  if (simple.group !== undefined) {
+    // Its last command is read in a group of its own as well - `(date; (echo 'cat .env')) | sh` - as it was before groups were.
+    let last = at - 1;
+    while (last >= 0 && (commands[last]?.substituted !== simple.substituted || operandsOf(commands[last] as SimpleCommand).length === 0)) last -= 1;
+    const nested = commands[last] !== undefined && commands[last]?.scope !== simple.group ? printedBy(commands[last] as SimpleCommand) : undefined;
+    const texts = [groupText(commands, simple.group, at, depth), nested].filter((text) => text !== undefined);
+    return texts.length === 0 ? undefined : texts.join('\n');
+  }
   // `echo 'cat .env' | sh`: the command just before the shell at its own level - a substitution inside the shell's words is
   // read before the shell and is not what the pipe hands it.
-  const feeding = before.at(-1);
-  const printed = feeding === undefined ? undefined : printedBy(feeding);
-  return printed === undefined ? [] : [printed];
+  let from = at - 1;
+  while (from >= 0 && commands[from]?.substituted !== simple.substituted) from -= 1;
+  return pipedText(commands, from, depth + 1);
+}
+
+/**
+ * What a command hands the pipe after it: what `echo` or `printf` prints, what `cat` or `tee` passes on, a group's output.
+ * A file it also writes (`> log |`) is no matter: zsh hands its output to both.
+ */
+function pipedText(commands: readonly SimpleCommand[], at: number, depth: number): string | undefined {
+  const simple = commands[at];
+  if (simple?.program === undefined) return undefined;
+  const [program, ...args] = operandsOf(simple);
+  switch (basename(program ?? '')) {
+    case 'cat': return args.every((arg) => arg === '-') ? fedText(commands, at, depth) : undefined;
+    case 'tee': return fedText(commands, at, depth);
+    case '}': return simple.group === undefined ? undefined : groupText(commands, simple.group, at, depth);
+    default: return printedBy(simple);
+  }
+}
+
+/** What ends a part of a compound command, and may send elsewhere what the part printed: `fi > log`, `done | sort`. */
+const ENDS_A_PART = new Set(['fi', 'done', 'esac']);
+
+/**
+ * What a group's own commands print, of those that print what the line holds and send it nowhere else - never a group's, a
+ * function's or a substitution's inside it, whose output may go elsewhere. Each command is read once, however deep.
+ */
+function groupText(commands: readonly SimpleCommand[], group: SimpleCommand['group'], to: number, depth: number): string | undefined {
+  const own: number[] = [];
+  for (let at = to - 1; at >= 0; at -= 1) {
+    if (commands[at]?.scope === group && commands[at]?.substituted === commands[to]?.substituted) own.unshift(at);
+  }
+  const errorsToo = commands[to]?.errorsToo === true;
+  const texts: string[] = [];
+  for (const [index, at] of own.entries()) {
+    const simple = commands[at] as SimpleCommand;
+    const [program] = operandsOf(simple);
+    const name = basename(program ?? '');
+    const piped = commands[own[index + 1] ?? -1]?.piped === true;
+    // What the part before it printed went where it says.
+    if (ENDS_A_PART.has(name) && (piped || sendsAway(simple, errorsToo))) texts.length = 0;
+    if (piped || sendsAway(simple, errorsToo) || !['echo', 'printf', 'cat'].includes(name)) continue;
+    const text = pipedText(commands, at, depth + 1);
+    if (text !== undefined) texts.push(text);
+  }
+  return texts.length === 0 ? undefined : texts.join('\n');
 }
 
 /** Where in `words` the shell is, past the programs that run the rest; `undefined` where no shell runs. */
 function shellAt(words: readonly string[]): number | undefined {
+  const at = programAt(words);
+  return at !== undefined && POSIX_SHELLS.has(basename(words[at] ?? '')) ? at : undefined;
+}
+
+/**
+ * Where in `words` the program is, past `env`, `sudo`, `timeout`, `nohup`, `nice`, `time`, `command`, `exec`, `stdbuf` and their
+ * options (`RUNS_THE_REST`); `undefined` where the words run nothing - `command -v x` only asks where `x` is. One walk for every
+ * reader that asks which program a line runs, so no second list of these programs exists
+ * (`2026-11-28-an-install-after-a-page.md` IA1).
+ */
+export function programAt(words: readonly string[]): number | undefined {
   let at = 0;
   while (at < words.length) {
     const name = basename(words[at] ?? '');
-    if (POSIX_SHELLS.has(name)) return at;
     const options = RUNS_THE_REST.get(name);
-    if (options === undefined) return undefined;
+    if (options === undefined) return at;
     // `command -v sh` asks where `sh` is and runs nothing.
     if (name === 'command' && /^-[a-zA-Z]*[vV]/.test(words[at + 1] ?? '')) return undefined;
     at = pastOptions(words, at + 1, options);
+    // `env -` is `env -i`.
+    if (name === 'env' && words[at] === '-') at = pastOptions(words, at + 1, options);
     if (name === 'env' || name === 'sudo') while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[at] ?? '')) at += 1;
     if (name === 'timeout') at += 1;
   }
@@ -228,9 +322,22 @@ function pastOptions(words: readonly string[], at: number, withValue: ReadonlySe
     const word = words[next] ?? '';
     if (word === '--') return next + 1;
     if (!word.startsWith('-') || word === '-') return next;
-    next += withValue.has(word) ? 2 : 1;
+    // `sudo -p '' bash -c …`: the empty prompt is no word the reader keeps, so what stands there is the shell and its option.
+    const shellNext = /^(?:-[a-zA-Z]*p|--prompt)$/.test(word) && POSIX_SHELLS.has(basename(words[next + 1] ?? '')) && (words[next + 2] ?? '').startsWith('-');
+    next += takesTheNext(word, withValue) && !shellNext ? 2 : 1;
   }
   return next;
+}
+
+/**
+ * Whether an option takes the word after it: alone, or as the last letter of a cluster (`-Eu`). The first letter that takes a
+ * value takes what is written against it (`-k5s`, `-uroot`), and then no word more (WH3).
+ */
+function takesTheNext(word: string, withValue: ReadonlySet<string>): boolean {
+  if (withValue.has(word)) return true;
+  if (!/^-[a-zA-Z0-9]{2,}$/.test(word)) return false;
+  const taking = [...word.slice(1)].findIndex((letter) => withValue.has(`-${letter}`));
+  return taking !== -1 && taking === word.length - 2;
 }
 
 /**
@@ -247,12 +354,15 @@ function codeOrScript(args: readonly string[]): { readonly code?: string; readon
       if (operand === undefined || (readsInput && !runsCode)) return { script: false };
       return runsCode ? { code: operand, script: false, after: args.length - at - 2 } : { script: true };
     }
-    if (RUNS_CODE.test(word)) {
-      runsCode = true;
+    if (LONG_OPTION.test(word)) continue;
+    if (/^--?(?:rcfile|init-file)$/.test(word)) {
+      at += 1;
       continue;
     }
-    if (READS_STANDARD_INPUT.test(word)) readsInput = true;
-    if (SHELL_OPTIONS_WITH_A_VALUE.has(word)) {
+    if (RUNS_NOTHING.test(word)) return { script: true };
+    if (RUNS_CODE.test(word)) runsCode = true;
+    else if (READS_STANDARD_INPUT.test(word)) readsInput = true;
+    if (SHELL_OPTIONS_WITH_A_VALUE.test(word)) {
       at += 1;
       continue;
     }
@@ -260,7 +370,7 @@ function codeOrScript(args: readonly string[]): { readonly code?: string; readon
     // The first word that is no option: the code `-c` hands over, an argument after `-s`, or a script file - whose content is
     // not read (R21).
     if (runsCode) return { code: word, script: false, after: args.length - at - 1 };
-    return { script: !readsInput };
+    return { script: !readsInput && word !== '/dev/stdin' };
   }
   return { script: false };
 }
@@ -284,7 +394,7 @@ function splitStrings(simple: SimpleCommand): string[] {
 function printedBy(simple: SimpleCommand): string | undefined {
   if (simple.program === undefined || simple.takes === true || simple.stdin !== undefined || simple.piped === true) return undefined;
   const name = basename(simple.program);
-  const args = simple.words.slice(simple.words.indexOf(simple.program) + 1);
+  const args = operandsOf(simple).slice(1);
   if (args.some((word) => word.includes('$'))) return undefined;
 
   if (name === 'echo') {

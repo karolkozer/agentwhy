@@ -9,13 +9,16 @@ import {
   everywhereRefuseEntry, everywhereRefuseOn, everywhereRefuseReads, everywhereWatchEntries, everywhereWatchEvents, runsEverywhereRefuse, withHookEntries, withoutEverywhereRefuse,
   withoutEverywhereWatch,
 } from '../adapter/claude-code/settings/hook-entries.ts';
+import { withoutGoneCopies } from '../adapter/claude-code/settings/copy-present.ts';
 import type { AgentwhyInvocation } from '../ports/agentwhy-invocation.ts';
 import type { Chooser } from '../ports/chooser.ts';
+import type { DirectoryReader } from '../ports/directory-reader.ts';
 import { FileAccessError } from '../ports/file-access-error.ts';
 import type { FileReader } from '../ports/file-reader.ts';
 import type { FileWriter } from '../ports/file-writer.ts';
 import { parseJsonObject, type JsonObject } from '../shared/json.ts';
 import { printable } from '../shared/printable.ts';
+import { settleCopy, type CopyToSettle } from './settle-copy.ts';
 import { patternsOf } from './protected-patterns.ts';
 import type { SetupResult } from './project-setup.ts';
 
@@ -34,7 +37,10 @@ export interface GlobalSetupOptions {
  * runs, and on or off, with its own plan and consent.
  */
 export interface ComputerCheck {
+  /** Whether the computer's check runs: written, and its copy there (WR10). */
   refuseOn(): Promise<boolean | 'unreadable'>;
+  /** Whether the file holds the computer's check, whatever it runs: what Uninstall takes out. */
+  refuseWritten(): Promise<boolean | 'unreadable'>;
   refuse(on: boolean, options: Pick<GlobalSetupOptions, 'yes'>): Promise<SetupResult>;
 }
 
@@ -51,10 +57,18 @@ export interface GlobalSetupDependencies {
   readonly interactive: boolean;
   /** The person's home directory: this setup writes one file in it and nothing else. */
   readonly home: string;
-  /** How this agentwhy runs, for the one hook this file is given (GD23). Absent: that hook is not written. */
-  readonly invocation?: Pick<AgentwhyInvocation, 'find'>;
+  /**
+   * How this agentwhy runs, for the hooks this file is given (GD23, RW12): `find` to read whether they run, `forWriting` for
+   * the command they are written with - the person's own file, so a copy kept in the home folder (WR4). Absent: none is written.
+   */
+  readonly invocation?: Pick<AgentwhyInvocation, 'find' | 'forWriting'>;
   /** The system this runs on, `win32` on Windows, where the computer's `refuse` runs on Claude Code's `PowerShell` too (PW5). */
   readonly platform?: string;
+  /**
+   * `2026-11-25-what-a-hook-runs.md` WR10: where a copy a hook runs is looked for. A hook whose copy is gone checks nothing, so a
+   * switch reads it off and turning it on writes it again. Absent: every copy is read as there.
+   */
+  readonly directories?: DirectoryReader;
 }
 
 /** What a global rule means, said wherever one is written (GD9). The cost is paid in words, not in enforcement. */
@@ -86,7 +100,9 @@ export function isAbsolutePattern(pattern: string): boolean {
 /**
  * `2026-10-05-protected-everywhere.md` G1-G3: the person's own, computer-wide Claude Code settings
  * (`~/.claude/settings.json`), written with its own plan and its own consent - never through `ProjectSetup`, which
- * writes one project's files and refuses this directory outright (`which-project.md` V8).
+ * writes one project's files and refuses this directory outright (`which-project.md` V8). One exception: `init --update`
+ * (`2026-11-25-what-a-hook-runs.md` WR9) moves the hooks written here to this release's copy in the same plan, consent and
+ * putting back as the project's two files, rewriting agentwhy's own commands in it and nothing else.
  *
  * It writes deny rules, and two hooks: GB10 measured that Claude Code reads this file by itself, so a rule's Read and
  * Edit are refused with nothing installed. The hooks are GD23's - `watch` in every project, which the computer's Alerts
@@ -115,11 +131,27 @@ export class GlobalSetup implements GlobalProtection, ComputerCheck {
    * where both run. `unreadable` where the file cannot be read: a switch is never drawn from a guess.
    */
   async alertsOn(): Promise<boolean | 'unreadable'> {
+    return this.#alertsIn(true);
+  }
+
+  /** GD23: whether the file holds the computer's `watch` on both events, whatever it runs - what Uninstall takes out. */
+  async alertsWritten(): Promise<boolean | 'unreadable'> {
+    return this.#alertsIn(false);
+  }
+
+  /** `live`: read as the file runs - a hook whose copy is gone taken out (WR10). */
+  async #alertsIn(live: boolean): Promise<boolean | 'unreadable'> {
     const read = await this.#read(join(this.#dependencies.home, SETTINGS_FILES.directory, SETTINGS_FILES.shared));
     if (read.kind === 'absent') return false;
     if (read.kind !== 'object') return 'unreadable';
-    const events = everywhereWatchEvents(read.settings, await this.#dependencies.invocation?.find());
+    const events = everywhereWatchEvents(live ? await this.#live(read.settings) : read.settings, await this.#dependencies.invocation?.find());
     return events.has(SUBAGENT_STOP.event) && events.has(STOP.event);
+  }
+
+  /** WR10: the settings as they run - every hook whose copy is gone taken out. The same object where no directories are given. */
+  async #live(settings: JsonObject): Promise<JsonObject> {
+    const { directories, home } = this.#dependencies;
+    return directories === undefined ? settings : withoutGoneCopies(settings, home, directories);
   }
 
   /**
@@ -157,26 +189,36 @@ export class GlobalSetup implements GlobalProtection, ComputerCheck {
       return { outcome: 'written', output: 'Alerts are off in every project but those that run their own.\n' };
     }
 
-    if (invoke === undefined) return { outcome: 'refused', output: 'This run cannot say how agentwhy is run, so no alert was written.\n' };
-    const running = everywhereWatchEvents(settings, invoke);
-    const missing = everywhereWatchEntries(invoke).filter((entry) => !running.has(entry.event));
-    if (missing.length === 0) return { outcome: 'unchanged', output: `${where} already runs alerts in every project.\n` };
-    const plan = [
-      `agentwhy will add this to ${where}, your own Claude Code settings:`,
-      '',
-      '  Alerts in every project on this computer',
-      `    ${missing[0]?.command ?? ''}, when an agent and when a conversation finish`,
-      '',
-      '  Good to know',
-      '    - it runs in every project, one nobody set up too',
-      '    - a project that runs its own alerts is not alerted twice: there this one says nothing',
-      `    - every other setting in ${where} stays as it is, and the file is rewritten as two-space JSON`,
-    ];
-    const consent = await this.#consent(options, 'Write it?', plan);
-    if (typeof consent !== 'string') return consent;
-    const written = await this.#write(path, withHookEntries(settings, missing), before);
-    if (written !== undefined) return { outcome: 'unwritable', output: `${where} ${written}\n` };
-    return { outcome: 'written', output: 'Done. Alerts run in every project on this computer, from the next turn.\n' };
+    const invocation = this.#dependencies.invocation;
+    if (invoke === undefined || invocation === undefined) return { outcome: 'refused', output: 'This run cannot say how agentwhy is run, so no alert was written.\n' };
+    // WR10: an event whose `watch` runs a copy that is gone is not running; such entries are written again, in place.
+    const live = everywhereWatchEvents(await this.#live(settings), invoke);
+    const goneOn = [...everywhereWatchEvents(settings, invoke)].some((event) => !live.has(event));
+    const running = goneOn ? new Set<string>() : live;
+    if (everywhereWatchEntries(invoke).every((entry) => running.has(entry.event))) return { outcome: 'unchanged', output: `${where} already runs alerts in every project.\n` };
+    // WR4: what is written runs the copy, asked only once something is to be written.
+    const writing = await invocation.forWriting();
+    // WR3 as amended: the copy placed for this run is kept where it wrote, taken back where not - however the run ends.
+    return settled(writing, async () => {
+      const missing = everywhereWatchEntries(writing.invoke).filter((entry) => !running.has(entry.event));
+      const plan = [
+        `agentwhy will add this to ${where}, your own Claude Code settings:`,
+        '',
+        '  Alerts in every project on this computer',
+        `    ${missing[0]?.command ?? ''}, when an agent and when a conversation finish`,
+        '',
+        '  Good to know',
+        '    - it runs in every project, one nobody set up too',
+        '    - a project that runs its own alerts is not alerted twice: there this one says nothing',
+        `    - every other setting in ${where} stays as it is, and the file is rewritten as two-space JSON`,
+      ];
+      const consent = await this.#consent(options, 'Write it?', plan);
+      if (typeof consent !== 'string') return consent;
+      const base = goneOn ? withoutEverywhereWatch(settings, invoke).settings : settings;
+      const written = await this.#write(path, withHookEntries(base, missing), before);
+      if (written !== undefined) return { outcome: 'unwritable', output: `${where} ${written}\n` };
+      return { outcome: 'written', output: `${saidOf(writing)}Done. Alerts run in every project on this computer, from the next turn.\n` };
+    });
   }
 
   /**
@@ -184,10 +226,20 @@ export class GlobalSetup implements GlobalProtection, ComputerCheck {
    * `unreadable` where the file cannot be read: a switch is never drawn from a guess.
    */
   async refuseOn(): Promise<boolean | 'unreadable'> {
+    return this.#refuseIn(true);
+  }
+
+  /** RW14: whether the file holds the computer's `refuse`, whatever it runs - what Uninstall takes out. */
+  async refuseWritten(): Promise<boolean | 'unreadable'> {
+    return this.#refuseIn(false);
+  }
+
+  /** `live`: read as the file runs - a hook whose copy is gone taken out (WR10). */
+  async #refuseIn(live: boolean): Promise<boolean | 'unreadable'> {
     const read = await this.#read(join(this.#dependencies.home, SETTINGS_FILES.directory, SETTINGS_FILES.shared));
     if (read.kind === 'absent') return false;
     if (read.kind !== 'object') return 'unreadable';
-    return runsEverywhereRefuse(read.settings, await this.#dependencies.invocation?.find());
+    return runsEverywhereRefuse(live ? await this.#live(read.settings) : read.settings, await this.#dependencies.invocation?.find());
   }
 
   /**
@@ -225,48 +277,57 @@ export class GlobalSetup implements GlobalProtection, ComputerCheck {
       return { outcome: 'written', output: 'The check of shell commands is off but for projects that run their own, in conversations started in them.\n' };
     }
 
-    if (invoke === undefined) return { outcome: 'refused', output: 'This run cannot say how agentwhy is run, so no check was written.\n' };
-    const running = runsEverywhereRefuse(settings, invoke);
-    const reads = running && everywhereRefuseReads(settings, invoke);
+    const invocation = this.#dependencies.invocation;
+    if (invoke === undefined || invocation === undefined) return { outcome: 'refused', output: 'This run cannot say how agentwhy is run, so no check was written.\n' };
+    // WR10: a check whose copy is gone checks nothing: it reads as not running, and is replaced by the one written now.
+    const live = await this.#live(settings);
+    const written = runsEverywhereRefuse(settings, invoke);
+    const running = runsEverywhereRefuse(live, invoke);
+    const reads = running && everywhereRefuseReads(live, invoke);
     // `2026-10-12-powershell-on-windows.md` PWO1: on Windows an entry written before PW5 leaves Claude Code's `PowerShell`,
     // the shell there, unchecked - it is replaced as RX2 replaces one on the shell alone.
-    const lacksPowerShell = this.#dependencies.platform === 'win32' && !everywhereRefuseOn(settings, PRE_TOOL_USE.powershellTool, invoke);
+    const lacksPowerShell = this.#dependencies.platform === 'win32' && !everywhereRefuseOn(live, PRE_TOOL_USE.powershellTool, invoke);
     if (reads && !lacksPowerShell) {
       return { outcome: 'unchanged', output: `${where} already checks shell commands and file reads in every project.\n` };
     }
-    const entry = everywhereRefuseEntry(invoke, this.#dependencies.platform);
-    // `2026-10-12-a-read-outside-the-project.md` RX2: an entry an older version wrote, on the shell alone, is replaced.
-    const plan = running
-      ? [
-        `agentwhy will change this in ${where}, your own Claude Code settings:`,
-        '',
-        '  The check of shell commands in every project on this computer',
-        `    ${entry.command}, ${reads ? "now on Claude Code's PowerShell too" : 'now before every file read too'}`,
-        '',
-        '  Good to know',
-        '    - Claude Code reads a file with a tool of its own, not a shell command, and a project\'s rule',
-        '      for that tool holds only in a conversation started in that project',
-        `    - every other setting in ${where} stays as it is, and the file is rewritten as two-space JSON`,
-      ]
-      : [
-        `agentwhy will add this to ${where}, your own Claude Code settings:`,
-        '',
-        '  A check of shell commands and file reads in every project on this computer',
-        `    ${entry.command}, before every shell command and file read`,
-        '',
-        '  Good to know',
-        '    - it stops a command or a read that would reach a file this computer blocks, or a file a',
-        '      project blocks, wherever the conversation was started - Claude Code runs a project\'s own',
-        '      check, and applies its rules for reading files, only in a conversation started in that project',
-        '    - in a conversation started in a project that runs its own check, both run and agree',
-        `    - every other setting in ${where} stays as it is, and the file is rewritten as two-space JSON`,
-      ];
-    const consent = await this.#consent(options, running ? 'Change it?' : 'Write it?', plan);
-    if (typeof consent !== 'string') return consent;
-    const base = running ? withoutEverywhereRefuse(settings, invoke).settings : settings;
-    const written = await this.#write(path, withHookEntries(base, [entry]), before);
-    if (written !== undefined) return { outcome: 'unwritable', output: `${where} ${written}\n` };
-    return { outcome: 'written', output: 'Done. Shell commands and file reads are checked in every project on this computer, from the next one.\n' };
+    // WR4: what is written runs the copy, asked only once something is to be written.
+    const writing = await invocation.forWriting();
+    // WR3 as amended: the copy placed for this run is kept where it wrote, taken back where not - however the run ends.
+    return settled(writing, async () => {
+      const entry = everywhereRefuseEntry(writing.invoke, this.#dependencies.platform);
+      // `2026-10-12-a-read-outside-the-project.md` RX2: an entry an older version wrote, on the shell alone, is replaced.
+      const plan = running
+        ? [
+          `agentwhy will change this in ${where}, your own Claude Code settings:`,
+          '',
+          '  The check of shell commands in every project on this computer',
+          `    ${entry.command}, ${reads ? "now on Claude Code's PowerShell too" : 'now before every file read too'}`,
+          '',
+          '  Good to know',
+          '    - Claude Code reads a file with a tool of its own, not a shell command, and a project\'s rule',
+          '      for that tool holds only in a conversation started in that project',
+          `    - every other setting in ${where} stays as it is, and the file is rewritten as two-space JSON`,
+        ]
+        : [
+          `agentwhy will add this to ${where}, your own Claude Code settings:`,
+          '',
+          '  A check of shell commands and file reads in every project on this computer',
+          `    ${entry.command}, before every shell command and file read`,
+          '',
+          '  Good to know',
+          '    - it stops a command or a read that would reach a file this computer blocks, or a file a',
+          '      project blocks, wherever the conversation was started - Claude Code runs a project\'s own',
+          '      check, and applies its rules for reading files, only in a conversation started in that project',
+          '    - in a conversation started in a project that runs its own check, both run and agree',
+          `    - every other setting in ${where} stays as it is, and the file is rewritten as two-space JSON`,
+        ];
+      const consent = await this.#consent(options, running ? 'Change it?' : 'Write it?', plan);
+      if (typeof consent !== 'string') return consent;
+      const base = written ? withoutEverywhereRefuse(settings, invoke).settings : settings;
+      const failed = await this.#write(path, withHookEntries(base, [entry]), before);
+      if (failed !== undefined) return { outcome: 'unwritable', output: `${where} ${failed}\n` };
+      return { outcome: 'written', output: `${saidOf(writing)}Done. Shell commands and file reads are checked in every project on this computer, from the next one.\n` };
+    });
   }
 
   async run(options: GlobalSetupOptions): Promise<SetupResult> {
@@ -521,4 +582,20 @@ function pathCount(many: number): string {
 /** R4f, for this file too: the exact JSON, so nobody has to take the description on trust. */
 function jsonPreview(entries: readonly string[]): string[] {
   return JSON.stringify({ permissions: { deny: entries } }, null, 2).split('\n');
+}
+
+/** WR4: the line `forWriting` gave where no copy could be used, as a line of the output; nothing where it gave none. */
+function saidOf(writing: { readonly said?: string }): string {
+  return writing.said === undefined ? '' : `${writing.said}\n`;
+}
+
+/** WR3 as amended: the run that follows `forWriting`, its copy settled however it ends - kept where it wrote, taken back where not. */
+async function settled(writing: CopyToSettle, run: () => Promise<SetupResult>): Promise<SetupResult> {
+  let result: SetupResult | undefined;
+  try {
+    result = await run();
+    return result;
+  } finally {
+    await settleCopy(writing, result?.outcome === 'written');
+  }
 }

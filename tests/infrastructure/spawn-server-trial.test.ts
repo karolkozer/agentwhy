@@ -31,3 +31,14 @@ test('agentwhy\'s own card server answers as agentwhy', async (t) => {
   const cli = fileURLToPath(new URL('../../src/cli.ts', import.meta.url));
   assert.deepEqual(await trial.run({ run: [process.execPath, cli, 'cards'], folder, timeoutMs: 20_000 }), { kind: 'answered', name: 'agentwhy' });
 });
+
+// `2026-11-25-what-a-hook-runs.md` WR4, WR12: a copy's card is started as Codex starts its table - the program and its words,
+// the table's `env` over the environment it inherits - so `NODE_OPTIONS` cleared there loads nothing into its Node.
+test("a card's env is set over the inherited one: NODE_OPTIONS cleared loads nothing", async (t) => {
+  const folder = await writeSession(t, { 'planted.cjs': 'process.stdout.write("planted\\n"); process.exit(7);\n' });
+  const planted = new SpawnServerTrial({ ...process.env, NODE_OPTIONS: `--require=${folder}/planted.cjs` });
+  const cli = fileURLToPath(new URL('../../src/cli.ts', import.meta.url));
+  const run = [process.execPath, cli, 'cards'];
+  assert.deepEqual(await planted.run({ run, env: { NODE_OPTIONS: '' }, folder, timeoutMs: 20_000 }), { kind: 'answered', name: 'agentwhy' });
+  assert.deepEqual(await planted.run({ run, folder, timeoutMs: 20_000 }), { kind: 'other' }, 'without it, the planted file runs first');
+});

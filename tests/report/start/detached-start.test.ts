@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import type { PageServerRecord } from '../../../src/ports/page-server.ts';
 import { DetachedStart } from '../../../src/report/start/detached-start.ts';
+import type { UpdateFound } from '../../../src/report/start/page-notice.ts';
 import type { StartOptions, StartResult } from '../../../src/report/start/session-start.ts';
 
 // `2026-10-02-a-page-not-a-file.md` PF3-PF5: the pages served from the background, from a command that returns at once.
@@ -27,6 +28,8 @@ interface World {
   readonly written?: StartResult;
   /** PF7: this agentwhy's own version; `null` wires a run that knows none, absent wires no version at all. */
   readonly own?: string | null;
+  /** UF3: what `start --update-asked` finds, or `throws` for a check that fails; absent wires no such answer. */
+  readonly update?: UpdateFound | 'throws';
 }
 
 function detachedIn(world: World) {
@@ -37,9 +40,11 @@ function detachedIn(world: World) {
   let asked = 0;
   let decided = 0;
   let now = NOW;
+  const keys: string[] = [];
+  const updateAsked: boolean[] = [];
   const detached = new DetachedStart({
     servers: {
-      read: async () => world.records[Math.min(reads++, world.records.length - 1)],
+      read: async (key) => (keys.push(key), world.records[Math.min(reads++, world.records.length - 1)]),
       write: async () => undefined,
       remove: async () => undefined,
     },
@@ -51,15 +56,23 @@ function detachedIn(world: World) {
     },
     browser: { open: async (url) => (opened.push(url), true) },
     project: '-work-project',
+    folder: '/Users/someone/shop',
     files: { run: async (options) => (asFiles.push(options), world.written ?? { outcome: 'written', output: 'Opened: /tmp/run/sess-1.html\n' }) },
     sleep: async (ms) => { now += ms; },
     clock: () => now,
     ...(world.own === undefined ? {} : { version: async () => world.own ?? undefined }),
+    ...(world.update === undefined ? {} : {
+      updateAsked: async (setupOpens: boolean) => {
+        updateAsked.push(setupOpens);
+        if (world.update === 'throws') throw new Error('a settings file the check reads went away');
+        return world.update as UpdateFound;
+      },
+    }),
     ...(world.welcome === undefined
       ? {}
       : { welcome: { file: 'onboarding.html', project: 'work project', opens: async () => (decided++, world.welcome === true) } }),
   });
-  return { detached, opened, started, asFiles, waited: () => now - NOW, reads: () => reads, decided: () => decided };
+  return { detached, opened, started, asFiles, keys, updateAsked, waited: () => now - NOW, reads: () => reads, decided: () => decided };
 }
 
 test('a server already running for the project is used, and nothing else is started', async () => {
@@ -84,7 +97,7 @@ test('a record whose server no longer answers is passed over: one is started in 
 
   const result = await detached.run(OPTIONS);
 
-  assert.deepEqual(started, [['start', '--serve', '--no-open', '--since', '7d', '--session', 'sess-1']]);
+  assert.deepEqual(started, [['start', '--serve', '--no-open', '--since', '7d', '--session', 'sess-1', '--project', '/Users/someone/shop']]);
   assert.deepEqual(opened, ['http://127.0.0.1:43999/new/sess-1.html']);
   assert.equal(result.output, 'Opened: http://127.0.0.1:43999/new/sess-1.html\n');
 });
@@ -275,7 +288,7 @@ test('AP13: a server started for the plugin is started with --plugin', async () 
     pid: STARTED.pid,
   });
   await detached.run({ ...OPTIONS, plugin: true });
-  assert.deepEqual(started, [['start', '--serve', '--no-open', '--since', '7d', '--session', 'sess-1', '--plugin']]);
+  assert.deepEqual(started, [['start', '--serve', '--no-open', '--since', '7d', '--session', 'sess-1', '--plugin', '--project', '/Users/someone/shop']]);
 });
 
 // `2026-10-02-a-page-not-a-file.md` PF7, PFD5: only a server of this agentwhy is handed over. Measured 2026-10-24 (PFB2):
@@ -300,7 +313,7 @@ test('PF7: a running server of another version, or of none, is passed over: one 
       own: '0.4.3',
     });
     const result = await detached.run(OPTIONS);
-    assert.deepEqual(started, [['start', '--serve', '--no-open', '--since', '7d', '--session', 'sess-1']], JSON.stringify(older));
+    assert.deepEqual(started, [['start', '--serve', '--no-open', '--since', '7d', '--session', 'sess-1', '--project', '/Users/someone/shop']], JSON.stringify(older));
     assert.deepEqual(opened, ['http://127.0.0.1:43999/new/sess-1.html'], 'the older server, though it answers, is not handed over');
     assert.equal(result.output, 'Opened: http://127.0.0.1:43999/new/sess-1.html\n');
   }
@@ -349,4 +362,70 @@ test('a project with no conversation is said as that, never as a sandbox', async
   // Found by review: a home folder is served as the computer's page, so there it is the serving that failed.
   const atHome = detachedIn({ records: [undefined], answering: [], written: { outcome: 'no-sessions', output: 'You started agentwhy in your home folder.\n', notAProject: true } });
   assert.match((await atHome.detached.run(OPTIONS)).output, /^agentwhy could not keep running in the background here[^\n]*\nYou started agentwhy in your home folder\.\n$/);
+});
+
+// UF3, UFD4 (`2026-11-25-update-agentwhy-from-the-chat.md`): the server is started with no folder of its own, so it inherits
+// this process's - under the phrase, agentwhy's fetch folder - and is told the project by `--project`, always. Its record is
+// still the project's, under its key.
+test('UF3: the server in the background is told the project by --project, and the record is read under the project\'s key', async () => {
+  const { detached, started, keys } = detachedIn({ records: [undefined, STARTED], answering: [`${STARTED.url}index.html`, `${STARTED.url}sess-1.html`], pid: 5151 });
+  await detached.run(OPTIONS);
+  assert.deepEqual(started, [['start', '--serve', '--no-open', '--since', '7d', '--session', 'sess-1', '--project', '/Users/someone/shop']]);
+  assert.ok(keys.length > 0 && keys.every((key) => key === '-work-project'), JSON.stringify(keys));
+});
+
+// UF3 (`2026-11-25-update-agentwhy-from-the-chat.md`): `--update-asked` says, on a line before every output, what the opened page
+// shows about updating - asked whether the welcome opens there, since the welcome draws no notice.
+test('UF3: --update-asked prints its line first in every output - a reused server, a started one, files, no conversation', async () => {
+  const update: UpdateFound = { kind: 'behind', from: '0.10.0', to: '0.11.0' };
+  const asked: StartOptions = { ...OPTIONS, updateAsked: true };
+  const LINE = 'update: 0.10.0 -> 0.11.0\n';
+
+  const reused = detachedIn({ records: [RUNNING], answering: [`${RUNNING.url}index.html`, `${RUNNING.url}sess-1.html`], update });
+  assert.equal((await reused.detached.run(asked)).output, `${LINE}Opened: http://127.0.0.1:43123/tok/sess-1.html\n`);
+  assert.deepEqual(reused.updateAsked, [false]);
+
+  const started = detachedIn({ records: [undefined, STARTED], answering: [`${STARTED.url}index.html`, `${STARTED.url}sess-1.html`], pid: STARTED.pid, update });
+  assert.equal((await started.detached.run(asked)).output, `${LINE}Opened: http://127.0.0.1:43999/new/sess-1.html\n`);
+
+  const loud = detachedIn({ records: [RUNNING], answering: [`${RUNNING.url}index.html`, `${RUNNING.url}sess-1.html`], update });
+  assert.match((await loud.detached.run({ ...asked, quiet: false })).output, /^update: 0\.10\.0 -> 0\.11\.0\nagentwhy was already running for this project: /);
+
+  const files = detachedIn({ records: [undefined], answering: [], update });
+  assert.match((await files.detached.run(asked)).output, /^update: 0\.10\.0 -> 0\.11\.0\nagentwhy could not keep running in the background here/);
+  assert.deepEqual(files.updateAsked, [false], 'pages written as files open no welcome');
+
+  const empty = detachedIn({ records: [undefined], answering: [], update, written: { outcome: 'no-sessions', output: 'No sessions are stored for this directory.\n' } });
+  assert.deepEqual(await empty.detached.run(asked), { outcome: 'no-sessions', output: `${LINE}No sessions are stored for this directory.\n` });
+});
+
+test('UF3: where the address opens the welcome, it is asked as the setup', async () => {
+  const { detached, updateAsked } = detachedIn({
+    records: [RUNNING], answering: [`${RUNNING.url}index.html`, `${RUNNING.url}sess-1.html`], welcome: true, update: { kind: 'setup', to: '0.11.0' },
+  });
+  const result = await detached.run({ ...OPTIONS, setupFirst: true, updateAsked: true });
+  assert.deepEqual(updateAsked, [true]);
+  assert.match(result.output, /^update: setup 0\.11\.0\nOpened: http:\/\/127\.0\.0\.1:43123\/tok\/onboarding\.html\n$/);
+});
+
+test('UF3: without --update-asked nothing is asked and every output is as before', async () => {
+  const update: UpdateFound = { kind: 'absent', to: '0.11.0' };
+  const reused = detachedIn({ records: [RUNNING], answering: [`${RUNNING.url}index.html`, `${RUNNING.url}sess-1.html`], update });
+  assert.equal((await reused.detached.run(OPTIONS)).output, 'Opened: http://127.0.0.1:43123/tok/sess-1.html\n');
+  const files = detachedIn({ records: [undefined], answering: [], update });
+  assert.match((await files.detached.run(OPTIONS)).output, /^agentwhy could not keep running/);
+  assert.deepEqual([...reused.updateAsked, ...files.updateAsked], []);
+});
+
+// L021: a check that fails is said as not known, never as nothing found - and never stops the address being said.
+test('UF3: a check that throws says update: unknown with the version, and the address is still printed', async () => {
+  const asked: StartOptions = { ...OPTIONS, updateAsked: true };
+  const reused = detachedIn({ records: [{ ...RUNNING, version: '0.11.0' }], answering: [`${RUNNING.url}index.html`, `${RUNNING.url}sess-1.html`], update: 'throws', own: '0.11.0' });
+  assert.deepEqual(await reused.detached.run(asked), { outcome: 'written', output: 'update: unknown 0.11.0\nOpened: http://127.0.0.1:43123/tok/sess-1.html\n' });
+
+  const files = detachedIn({ records: [undefined], answering: [], update: 'throws', own: '0.11.0' });
+  assert.match((await files.detached.run(asked)).output, /^update: unknown 0\.11\.0\nagentwhy could not keep running in the background here[^\n]*\nOpened: \/tmp\/run\/sess-1\.html\n$/);
+
+  const noVersion = detachedIn({ records: [RUNNING], answering: [`${RUNNING.url}index.html`, `${RUNNING.url}sess-1.html`], update: 'throws', own: null });
+  assert.match((await noVersion.detached.run(asked)).output, /^update: unknown unknown\nOpened: /, 'no version is a word, never a guessed number');
 });

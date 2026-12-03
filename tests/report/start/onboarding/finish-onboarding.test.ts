@@ -275,3 +275,14 @@ test('RO9: the answer says where the phrase is answered now, as the files stand 
   const unknown = await finishIn([settings()]).finish({ ...DEFAULTS, watch: false });
   assert.ok(unknown.outcome === 'finished' && !('openFromChat' in unknown), 'not read, nothing said');
 });
+
+// `2026-11-25-update-agentwhy-from-the-chat.md` UF9: and where *update agentwhy* is, read apart from it.
+test('UF9: the answer says where update agentwhy is answered now, as the files stand after Finish', async () => {
+  const open = { claudeCode: true, codex: true };
+  const update = { claudeCode: true, codex: false };
+  const { finish } = finishIn([settings(), settings({ hooks: { ...HOOKS, watch: 'local', openFromChat: open, updateFromChat: update } })]);
+  const answer = await finish(DEFAULTS);
+  assert.deepEqual(answer.outcome === 'finished' ? [answer.openFromChat, answer.updateFromChat] : undefined, [open, update]);
+  const unknown = await finishIn([settings()]).finish({ ...DEFAULTS, watch: false });
+  assert.ok(unknown.outcome === 'finished' && !('updateFromChat' in unknown), 'not read, nothing said');
+});

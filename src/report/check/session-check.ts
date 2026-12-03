@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { noStoreAnywhere, type SessionCatalogue, type SessionSummary } from '../../core/session-catalogue.ts';
 import { splitBySince, type Since } from '../../core/session-filter.ts';
+import type { DirectoryReader } from '../../ports/directory-reader.ts';
 import type { FileReader } from '../../ports/file-reader.ts';
 import type { MarkStore } from '../../ports/mark-store.ts';
 import type { Renderer } from '../../shared/renderer.ts';
@@ -14,6 +15,8 @@ import { noteProblem, recordMark, recordUnmark } from './mark-request.ts';
 import { actionsAfterMarks, marksInRange, standingMarks, type MarkResult } from './marks.ts';
 import type { SessionActions } from './session-actions.ts';
 import { nothingSavedHere } from '../nothing-saved-here.ts';
+import { goneChecks, type GonePlace } from '../gone-checks.ts';
+import { PACKAGE } from '../../shared/package-name.ts';
 
 /** Each report is run for its actions; the text it also renders is discarded, so this only has to be a valid width. */
 const DISCARDED_WIDTH = 100;
@@ -69,7 +72,19 @@ export interface SessionCheckDependencies {
   readonly workingDirectory: string;
   /** When the command started: the moment a mark is recorded with. */
   readonly now: number;
+  /**
+   * `2026-11-25-what-a-hook-runs.md` WR10: where a copy of agentwhy a hook of the person's own runs is looked for. Given with `home`,
+   * a check whose copy is gone is said first: it runs nothing. Absent: nothing is said of it.
+   */
+  readonly directories?: DirectoryReader;
 }
+
+/** WR10: each file of the person's own whose check runs a copy that is gone, as a terminal names it. */
+const GONE_WHERE: Readonly<Record<GonePlace, string>> = {
+  project: "this project's own settings (.claude/settings.local.json)",
+  computer: 'your own Claude Code settings (~/.claude/settings.json)',
+  codex: 'your own Codex settings (~/.codex)',
+};
 
 interface ReadSession {
   readonly summary: SessionSummary;
@@ -93,6 +108,28 @@ export class SessionCheck implements CheckUseCase {
   }
 
   async run(options: CheckOptions): Promise<CheckResult> {
+    const result = await this.#checked(options);
+    if (result.outcome === 'policy-refused') return result;
+    const gone = await this.#gone();
+    return gone === '' ? result : { ...result, output: `${gone}\n${result.output}` };
+  }
+
+  /**
+   * WR10: that a check of the person's own does not run - its copy of agentwhy gone - where, and the command that puts it back:
+   * the update, which gives each such hook the copy kept now. Empty where every copy is there, or nothing here can look.
+   */
+  async #gone(): Promise<string> {
+    const { files, directories, home, workingDirectory } = this.#dependencies;
+    if (directories === undefined || home === undefined) return '';
+    const places = await goneChecks(files, directories, home, workingDirectory);
+    if (places.length === 0) return '';
+    const where = places.map((place) => GONE_WHERE[place]);
+    const listed = where.length === 1 ? where[0] : `${where.slice(0, -1).join(', ')} and ${where.at(-1)}`;
+    return `agentwhy's check does not run in ${listed}: the copy of agentwhy it runs is gone from your home folder, so nothing your AI does is checked.\n` +
+      `Put it back: npx ${PACKAGE} init --update\n`;
+  }
+
+  async #checked(options: CheckOptions): Promise<CheckResult> {
     const analysis = await this.#analyse(options, options.share);
     if ('answer' in analysis) return analysis.answer;
 

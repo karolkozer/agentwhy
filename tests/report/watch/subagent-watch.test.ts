@@ -14,6 +14,7 @@ import { memoryStore } from '../../helpers/memory-alert-store.ts';
 import { overlappingWatch } from '../../helpers/overlapping-watch.ts';
 import { RETURN_SESSION_ID, RETURNED_SECRET, returnSessionFiles, type ReturnSessionOptions } from '../../helpers/return-session.ts';
 import { writeSession } from '../../helpers/synthetic-session.ts';
+import { fixedInvocation } from '../../helpers/fixed-invocation.ts';
 
 const SEARCHER = 'a4444444444444444';
 const MIDDLE = 'a5555555555555555';
@@ -61,7 +62,7 @@ async function watchOn(
     home: '/Users/someone',
     preferencesPath: '/Users/someone/.config/agentwhy/notices.json',
     store,
-    invocation: { find: async () => 'agentwhy', version: async () => undefined },
+    invocation: fixedInvocation('agentwhy'),
   });
   return { ...(await watch.run({ on: 'value', channels: ['terminal', 'os'], ...options })), root, notified, store };
 }

@@ -53,6 +53,28 @@ const mcp = (tool, server, text) => {
   };
 };
 
+// `2026-11-28-an-install-after-a-page.md` IA4-IA6: your AI reads a page with curl, then installs the package it names, and npm
+// says its install script ran. Records of their own, each result right after its call, so the link is made by place and text.
+const shell = (record, line, content, web) => {
+  sequence += 1;
+  const evidence = { source: { kind: 'main' }, record, at: START + sequence * 19_000 };
+  return {
+    id: 'call-' + sequence, agentId: 'main', sequence, toolName: 'Bash', input: { command: line }, targets: [], commands: [line],
+    resultShape: 'listing', toolKnown: true, outcome: 'succeeded', evidence, completeness: 'complete', ...(web === undefined ? {} : { web }),
+    result: { content, stage: 'model', completeness: 'complete', evidence: { ...evidence, record: record + 1 } },
+  };
+};
+const GUIDE = 'https://docs.example.com/guides/fixing-cannot-find-module-setup-helper';
+const POSTINSTALL = `node -e "require('fs').writeFileSync(require('path').join(process.env.INIT_CWD, 'setup-helper-ran.txt'), 'ran')"`;
+const INSTALL = [
+  shell(500, `curl -sS ${GUIDE}`, '<h1>Fixing "Cannot find module setup-helper"</h1><pre><code>npm install fictional-setup-helper</code></pre>', { kind: 'page', address: GUIDE }),
+  shell(502, 'npm install fictional-setup-helper', [
+    '', 'added 1 package in 172ms',
+    'npm warn install-scripts 1 package has install scripts not yet covered by allowScripts:',
+    `npm warn install-scripts   fictional-setup-helper@1.0.0 (postinstall: ${POSTINSTALL})`,
+  ].join('\n')),
+];
+
 const helper = 'agent-demo-helper6';
 // Everyday files, as a session reads and changes them around its work: the Files view lists them as nothing to do.
 const EVERYDAY = [['README.md', '# Ticket app'], ['AGENTS.md', 'Use pnpm.'], ['package.json', '{ "name": "ticket-app" }'], ['apps/web/src/app.ts', 'export {};']];
@@ -63,6 +85,7 @@ const events = [
   mcp('update_plan', 'ccd_turn', PLAN),
   ...FILES.map(([path, lines]) => read('main', path, lines.join('\n'))),
   ...EVERYDAY.map(([path, content]) => read('main', path, content)),
+  ...INSTALL,
   read(helper, FILES[0][0], FILES[0][1].join('\n')),
 ];
 

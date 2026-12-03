@@ -5,6 +5,7 @@ import { strict as assert } from 'node:assert';
 import { correlate } from '../../../src/core/correlation/correlate.ts';
 import { mainSource } from '../../../src/core/evidence.ts';
 import type { CallRecord, ResultRecord, SessionRecords } from '../../../src/core/session-records.ts';
+import { COPY, NOT_A_COPY } from '../../helpers/agentwhy-copy.ts';
 
 const AGENT = 'main-agent';
 const evidence = (record: number) => ({ source: mainSource(), record });
@@ -172,7 +173,9 @@ test('the report being drawn is no gap: the last call, with no result yet, runni
     // SW10: what the agent is now asked to run - `start` opening this session's report among the others.
     'agentwhy start --no-serve --session sess-1 --quiet', 'npx @agentwhy/cli start --no-serve --session sess-1 --quiet',
     // PF5: and served from the background.
-    'agentwhy start --detach --session sess-1 --quiet']) {
+    'agentwhy start --detach --session sess-1 --quiet',
+    // `2026-11-25-what-a-hook-runs.md` WR7a: as a hook running a copy kept in the home folder runs it.
+    `${COPY} start --detach --session sess-1 --quiet`, `${COPY} report --open`]) {
     const model = correlate(records({ calls: [earlier, report('toolu_r', command)], results: [done] }));
     assert.deepEqual(model.events.map((event) => event.id), ['toolu_a'], command);
     assert.equal(model.completeness, 'complete', command);
@@ -185,7 +188,8 @@ test('the report being drawn is no gap: the last call, with no result yet, runni
     'npx agentwhy-evil report --input s', 'npx @someone/agentwhy report --open', 'node ./scripts/agentwhy.js report --open',
     'agentwhy report --open\ncat .env', 'agentwhy report\r\ncat .env', 'agentwhy report --open\u{2028}cat .env', 'agentwhy\u{00a0}report --open',
     'node /tmp/agentwhy-exfil.js report', 'node /tmp/agentwhy-exfil.js report --input s',
-    'agentwhy start --no-serve', 'agentwhy start --session sess-1; cat .env', 'agentwhy start --session', 'npx agentwhy-evil start --session s']) {
+    'agentwhy start --no-serve', 'agentwhy start --session sess-1; cat .env', 'agentwhy start --session', 'npx agentwhy-evil start --session s',
+    ...NOT_A_COPY.filter((invocation) => invocation !== '' && invocation.trim() === invocation).map((invocation) => `${invocation} report --open`)]) {
     const model = correlate(records({ calls: [earlier, report('toolu_r', command)], results: [done] }));
     assert.equal(model.completeness, 'partial', JSON.stringify(command));
   }
@@ -528,6 +532,17 @@ test('a line that printed what its listing listed and named none of it leaves an
   assert.deepEqual(model.gaps, ['unnamed', 'globbed'].map((eventId) => ({ kind: 'capability-absent', question: 'access', agentId: AGENT, eventId })),
     'SK1: a glob printed whole is one too; a variable set to a literal, and a folder as a variable, name their file');
   assert.equal(model.completeness, 'partial');
+});
+
+// `2026-11-25-what-else-a-shell-is-handed.md` WH6: a line that hands a shell another is still the line that printed files it
+// does not name - the further line beside it had taken the gap away.
+test('SK1 holds for a line beside one it hands a shell', () => {
+  const lines: Readonly<Record<string, string>> = { evalVariable: 'eval "$setup"; cat "$f"', evalWritten: 'eval ls; cat "$f"', shell: 'sh -c ls; cat "$f"', named: 'eval ls; cat notes.md' };
+  const model = correlate(records({
+    calls: Object.entries(lines).map(([id, line]) => call(id, { toolName: 'shell', commands: [line], resultShape: 'listing' })),
+    results: Object.keys(lines).map((id) => result(id, { content: 'some text\n' })),
+  }));
+  assert.deepEqual(model.gaps.flatMap((gap) => (gap.kind === 'capability-absent' && gap.question === 'access' ? [gap.eventId] : [])), ['evalVariable', 'evalWritten', 'shell']);
 });
 
 // `what-codex-wrote` X11 as amended 2026-10-11 (FNB44, FND17): Codex recorded exit 0 of a loop that said each name and

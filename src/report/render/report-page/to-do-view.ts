@@ -4,7 +4,7 @@ import type { EntryPoint } from '../../../core/entry-point.ts';
 import type { Redacted } from '../../../core/redaction/redacted.ts';
 import { escapeHtml as e } from '../html-report-components.ts';
 import { inLanguages, labelAttributes } from '../report-copy.ts';
-import type { GuardChangeView, GuardSaid, ReportModel } from '../../report-model.ts';
+import type { GuardChangeView, GuardSaid, InstallView, ReportModel } from '../../report-model.ts';
 import { askCard, writtenAnswer } from '../ui/ask-panel.ts';
 import { aiBadge } from '../ui/ai-badge.ts';
 import { closeButton, pill } from '../ui/button.ts';
@@ -17,6 +17,8 @@ import { progressBar } from '../ui/progress.ts';
 import { tag } from '../ui/tag.ts';
 import { taskList, type Task } from '../ui/task-list.ts';
 import { weakensProtection } from '../../guard-changes.ts';
+import { asksSummary } from '../../installs.ts';
+import { stepPlaces, summaryLine } from './install-lines.ts';
 import type { FileRow } from './files.ts';
 import { helperViews } from './helpers.ts';
 import { titleOf, type FileNames } from './item-names.ts';
@@ -99,7 +101,7 @@ export function toDoView(items: readonly ToDoItem[], report: ReportModel, marked
     }) + '</div>' +
     (gaps ? gapBanner(report) : '') +
     // P4, the maintainer 2026-09-30: "You asked" stands right above the list, as it stands above "What happened".
-    youAsked(context.title) + guardSection(report, context.back, names) +
+    youAsked(context.title) + guardSection(report, context.back, names) + installSection(report) +
     '<div class="rp-todo-bar"><span class="rp-todo-label">' + inLanguages((t) => t('rp.todo.heading')) + '</span>' +
     '<span data-progress>' + progressBar(done, total, inLanguages((t) => t('rp.todo.progress', { done: '<b data-done>' + done + '</b>', total }))) + '</span></div>' +
     taskList(
@@ -201,7 +203,7 @@ function nothingView(report: ReportModel, gaps: boolean, rows: readonly FileRow[
   if (shapes.length === 0 && guardNeedsLook(report)) {
     return '<div class="rp-narrow rp-alone">' +
       hero({ eyebrow: '', fact: say('gd.fact'), action: say('gd.action'), lead: say('gd.heroLead'), centred: true, mark: 'alert' }) +
-      youAsked(context.title) + guardSection(report, context.back, names) + whatHappened(report, rows, { shape: false, gaps }, names) + back + '</div>';
+      youAsked(context.title) + guardSection(report, context.back, names) + installSection(report) + whatHappened(report, rows, { shape: false, gaps }, names) + back + '</div>';
   }
   if (shapes.length > 0) {
     return '<div class="rp-narrow rp-alone">' +
@@ -213,7 +215,7 @@ function nothingView(report: ReportModel, gaps: boolean, rows: readonly FileRow[
         centred: true,
         mark: 'alert',
       }) +
-      heroGo(say('rp.shape.link')) + youAsked(context.title) + guardSection(report, context.back, names) + whatHappened(report, rows, { shape: true, gaps }, names) + back + '</div>';
+      heroGo(say('rp.shape.link')) + youAsked(context.title) + guardSection(report, context.back, names) + installSection(report) + whatHappened(report, rows, { shape: true, gaps }, names) + back + '</div>';
   }
   // P60, invariant 4: with a gap in the record, no evidence is not "nothing happened", so the all-clear is not drawn.
   // The screen is the clean one's all the same (the maintainer, 2026-09-30): the centred answer - nothing to fix that
@@ -258,14 +260,14 @@ function nothingView(report: ReportModel, gaps: boolean, rows: readonly FileRow[
       // The maintainer, 2026-10-05: always white. Reading what the record misses fixes nothing, and coral is for a fix
       // (guidelines §1); a stop and "All good." stood over a coral button that read as one more thing to do.
       heroGo(say('rp.gap.link'), 'light') +
-      youAsked(context.title) + guardSection(report, context.back, names) + whatHappened(report, rows, { shape: false, gaps }, names) + back + '</div>';
+      youAsked(context.title) + guardSection(report, context.back, names) + installSection(report) + whatHappened(report, rows, { shape: false, gaps }, names) + back + '</div>';
   }
   const named = rows.filter((row) => row.private && row.access === 'name').length;
   // F57a: a private file read with nothing to do is one the person chose Tell me for - never "didn't read anything private".
   const allowed = allowedReads(rows).length > 0;
   return '<div class="rp-narrow rp-alone">' +
     hero({ eyebrow: '', fact: say('rp.nothing.fact'), action: say('rp.nothing.action'), lead: say(allowed ? 'rp.nothing.allowed' : 'rp.nothing.title'), centred: true, calm: true, mark: 'tick' }) +
-    youAsked(context.title) + guardSection(report, context.back, names) + whatHappened(report, rows, { shape: false, gaps: false }, names) + back +
+    youAsked(context.title) + guardSection(report, context.back, names) + installSection(report) + whatHappened(report, rows, { shape: false, gaps: false }, names) + back +
     askCard(say('rp.ask.title'), [...(named > 0 ? ['name'] : []), 'safe', 'change'].map((key) => ({
       question: say('rp.ask.' + key),
       answer: inLanguages((t) => writtenAnswer(t('rp.ask.' + key + (key === 'safe' && allowed ? 'AllowedA' : 'A')))),
@@ -413,6 +415,24 @@ function guardSection(report: ReportModel, back: boolean, names: FileNames): str
     '<div class="rp-did-card"><ul class="rp-did-list">' + changes.map((change) => didRow(guardRow(change, report, back), names)).join('') + '</ul></div></section>';
 }
 
+/**
+ * IAD2 b (`2026-11-28-an-install-after-a-page.md`): a package your AI or a helper installed after a web step named it, where npm
+ * said an install script ran (`asksSummary`, the text report's rule too) - grey, the look of what is not known, no to-do and no
+ * Done mark. Absent where no install asks it.
+ */
+function installSection(report: ReportModel): string {
+  const shown = (report.installs ?? []).filter(asksSummary);
+  if (shown.length === 0) return '';
+  const say = (key: string): string => inLanguages((t) => t(key));
+  const context = { report, places: stepPlaces(report) };
+  const row = (install: InstallView): string => didRow({
+    glyph: LOOKS.unchecked.glyph, tone: 'grey', title: say('ins.title'), tag: { label: say(LOOKS.unchecked.label), tone: 'grey' },
+    line: inLanguages((t) => summaryLine(install, context, t)),
+  }, () => '');
+  return '<section class="rp-did rp-installs" data-installs><h2 class="rp-did-heading">' + say('ins.heading') + '</h2>' +
+    '<div class="rp-did-card"><ul class="rp-did-list">' + shown.map(row).join('') + '</ul></div></section>';
+}
+
 function guardRow(change: GuardChangeView, report: ReportModel, back: boolean): DidRow {
   const say = (key: string, vars: Record<string, string | number> = {}): string => inLanguages((t) => t(key, vars));
   const name = (pattern: Redacted): string => '<code>' + e(pattern as string) + '</code>';
@@ -486,7 +506,7 @@ export const TO_DO_VIEW_STYLE = String.raw`
 .rp-when{margin:0 0 18px;text-align:center;font-size:14px;color:var(--text-3)}.rp-when b{color:var(--text-soft);font-weight:600}
 .rp-did-heading{margin:0 0 12px;padding:0 4px;font-size:14px;font-weight:600;color:var(--text-2)}
 /* OG1: what protects the files stands apart from what happened, above it; a name in its lines is a file's, set as one. */
-.rp-guard{margin-bottom:28px}.rp-guard-lead{margin:0 0 14px;padding:0 4px;font-size:15px;line-height:1.5;color:var(--text-soft)}
+.rp-guard,.rp-installs{margin-bottom:28px}.rp-guard-lead{margin:0 0 14px;padding:0 4px;font-size:15px;line-height:1.5;color:var(--text-soft)}
 .rp-did-title code{font-size:14px;color:var(--text-soft)}
 .rp-guard-note{max-width:1100px;margin:0 auto 18px}
 .rp-did-card{border-radius:18px;background:var(--card);border:1px solid var(--white-09);overflow:hidden}

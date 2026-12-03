@@ -12,6 +12,7 @@ import { NodeFileSystem } from '../../src/infrastructure/node-file-system.ts';
 import { hookComplete } from '../../src/report/start/settings-files.ts';
 import { ProjectSetup } from '../../src/setup/project-setup.ts';
 import { settingsChangeToSetup } from '../../src/report/start/serve/settings-setup.ts';
+import { fixedInvocation } from '../helpers/fixed-invocation.ts';
 
 // `2026-11-05-a-key-in-what-it-read.md` KR1, KR10: the switch adds its own two entries, takes them out again, and neither
 // changes what anything else reads from the file.
@@ -163,7 +164,7 @@ async function atTerminal(settings: unknown, ticks: (labels: readonly string[]) 
     interactive: true,
     workingDirectory: dir,
     home: '/Users/someone',
-    invocation: { find: async () => 'agentwhy', version: async () => undefined },
+    invocation: fixedInvocation('agentwhy'),
   });
   const result = await setup.run({ protect: [], remove: true, yes: false });
   return { result, file, labels: lists[0] ?? [] };
@@ -322,7 +323,7 @@ test('WK5: the row\'s button, through Settings\' route, adds only the PreToolUse
     interactive: false,
     workingDirectory: dir,
     home: '/Users/someone',
-    invocation: { find: async () => 'agentwhy', version: async () => undefined },
+    invocation: fixedInvocation('agentwhy'),
   });
   const answer = await settingsChangeToSetup(setup, { change: 'hide-keys', on: true });
   assert.equal(answer.outcome, 'written', answer.output);

@@ -103,9 +103,30 @@ function acts(nodes) { return el('div', { c: 'acts' }, nodes); }
 function go(text, click) { return el('button', { c: 'go', text: text, click: click }); }
 function quiet(text, click) { return el('button', { c: 'quiet', text: text, click: click }); }
 function more(n) { return n > 0 ? dim(t('an.more', { n: n })) : null; }
-function reportButton() {
+/** Coral where nothing else on the card asks to be pressed: at most one coral button a card (CV4). */
+function reportButton(first) {
   let key = dataOf(now) === answer.conversation ? answer.key || answer.self : undefined;
-  return quiet(t('an.report'), function () { openPage(key); });
+  return (first ? go : quiet)(t('an.report'), function () { openPage(key); });
+}
+/**
+ * What happened in one sentence, its number in the look's colour (CV4a). The words mark that part with brackets, wherever the
+ * language puts it; where nothing was read the look's own words stand, all of them in its colour.
+ */
+function headline(c) {
+  let read = c.numbers.read > 0;
+  let tone = read ? (c.look === 'allowed' ? 'sand' : c.look === 'fixed' ? 'mint' : 'coral') : c.look === 'none' ? 'mint' : LOOK_TONE[c.look] || 'grey';
+  let h = el('h1', { c: 'fact head' });
+  let stopped = !read && c.look === 'stopped' && c.numbers.stopped > 0;
+  (read ? t('an.head.read', { n: c.numbers.read }) : stopped ? t('an.head.stopped', { n: c.numbers.stopped }) : c.look === 'none' ? t('an.head.none') : '[' + t('look.' + c.look) + ']').split(/(\[[^\]]*\])/).forEach(function (part) {
+    if (part) h.appendChild(part[0] === '[' ? el('span', { c: 't-' + tone, text: part.slice(1, -1) }) : document.createTextNode(part));
+  });
+  return h;
+}
+/** The one thing the card asks: each kind of it once in the person's words, and the button that opens it in the report. */
+function todoBox(c, all) {
+  let kinds = (c.todoKeys > 0 ? ['keys'] : []).concat(c.todo.some(function (i) { return i.kind === 'data'; }) || c.todoKeys < all ? ['data'] : []);
+  return el('div', { c: 'todo-box' }, [el('div', {}, [el('p', { c: 'kicker', text: t('an.tab.todo') + (all > 1 ? ' · ' + all : '') })].concat(kinds.map(function (k) { return el('strong', { text: t('an.todo.' + k) }); }),
+    [c.todoKeys > 0 ? el('p', { c: 'dim', text: t('an.todo.warn') }) : null])), el('button', { c: 'go small', text: t('an.todo.fix'), click: function () { openPage(answer.key || answer.self); } })]);
 }
 function notChecked(c) { return c.notChecked ? dim((c.look === 'unchecked' ? t('an.unchecked') + ': ' : '') + c.notChecked.join(' · ')) : null; }
 /** No step of it named a private file: one sentence, and no squares that all say the same. */
@@ -155,10 +176,11 @@ function met(c) {
 /** A read of what the person tracks asks for nothing, as the list draws it. */
 function toneOf(c, access) { return c.look === 'allowed' && (access === 'read' || access === 'changed') ? 'sand' : ACCESS_TONE[access] || 'coral'; }
 function fileRows(c) {
-  let all = met(c), shown = all.slice(0, 6);
+  // A few, so the card stays one answer (CV4a): the rest are the report's.
+  let all = met(c), shown = all.slice(0, 3);
   if (shown.length === 0) return [];
   return [el('div', { c: 'panel' }, shown.map(function (f) {
-    return el('div', { c: 'cell3' }, [mark(toneOf(c, f.access)), el('span', {}, [el('code', { text: f.path }), place(f)].concat(f.kind ? [el('span', { c: 'under dim', text: t('an.todo.' + f.kind) })] : [])),
+    return el('div', { c: 'cell3' }, [mark(toneOf(c, f.access)), el('span', {}, [el('code', { text: f.path }), place(f)]),
       el('span', { c: 'dim side at', text: [f.access ? t('ch.access.' + f.access) : '', who(f)].filter(Boolean).join(' · ') })]);
   })), more(all.length - shown.length + c.filesMore)];
 }
@@ -252,19 +274,12 @@ function diagram(c) {
 }
 
 let DRAW = {
+  /** One answer (CV4a): what happened in a sentence, the private files, what to do; the rest is the report's. */
   summary: function (c) {
-    let all = c.todo.length + c.todoMore;
-    let what = c.todoKeys > 0 ? 'an.sum.keys' : 'an.sum.data';
-    let ask = all === 0 ? '' : c.numbers.read === 1 && all === 1 ? t(what + '.it') : t(what, { n: c.todoKeys > 0 ? c.todoKeys : all });
-    let tiles = el('div', { c: 'tiles' });
-    [['read', 'coral'], ['changed', 'coral'], ['opened', 'blue'], ['name', 'blue'], ['stopped', 'mint'], ['unknown', 'amber'], ['helpers', 'grey']].forEach(function (pair) {
-      let n = c.numbers[pair[0]];
-      if (n > 0) tiles.appendChild(el('div', { c: 'tile' }, [el('b', { c: 't-' + (c.look === 'allowed' && pair[1] === 'coral' ? 'sand' : pair[1]), text: String(n) }), el('span', { c: 'dim', text: t('an.n.' + pair[0], { n: n }) })]));
-    });
-    let n = c.steps.n + c.steps.leftOut;
-    let size = [n > 0 ? t('an.row.steps', { n: n }) : '', c.all > 0 ? t('an.row.files', { n: c.all }) : ''].filter(Boolean).join(' · ');
-    return [fact(c.numbers.read > 0 ? t('an.sum.read', { n: c.numbers.read }) : t('look.' + c.look), ask), size ? dim(size) : null].concat(tiles.childNodes.length > 1 ? [tiles] : [], fileRows(c), strip(c), [c.steps.leftOut > 0 ? dim(t('an.steps.left', { n: c.steps.leftOut })) : null, notChecked(c),
-      acts([c.todo.length > 0 ? go(t('an.act.todo'), function () { show('todo'); }) : null, reportButton()])]);
+    let all = c.todo.length + c.todoMore, n = c.steps.n + c.steps.leftOut;
+    let line = plain(c) ? t('an.strip.none', { n: c.steps.list.length }) : [n > 0 ? t('an.row.steps', { n: n }) : '', c.all > 0 ? t('an.row.files', { n: c.all }) : ''].filter(Boolean).join(' · ');
+    return [el('p', { c: 'kicker', text: t(all > 0 ? 'an.kicker.act' : 'an.kicker.what') }), headline(c), line ? el('p', { c: 'line', text: line }) : null].concat(fileRows(c),
+      [all > 0 ? todoBox(c, all) : null, notChecked(c), acts([reportButton(all === 0)])]);
   },
   steps: function (c) {
     if (c.steps.n === 0) return [fact(t('an.steps.none')), notChecked(c), acts([reportButton()])];
@@ -452,7 +467,8 @@ function show(kind) {
   let data = fill(kind);
   view.scrollTop = 0;
   where.textContent = data ? whereOf(kind) : '';
-  let offered = answer ? (answer.conversation ? CONVERSATION : []).concat(answer.list ? LIST : []).filter(function (one) { return holds(one); }) : [];
+  // A conversation's card is one answer (CV4a): only a list's card has tabs.
+  let offered = answer && answer.list && LIST.indexOf(kind) >= 0 ? LIST.filter(function (one) { return holds(one); }) : [];
   tabs.hidden = offered.length < 2;
   steady(offered, kind);
   tabs.textContent = '';
@@ -467,6 +483,7 @@ function show(kind) {
   });
   // On a narrow card the open tab can be past the edge: it is brought into its row's sight.
   if (on && on.offsetLeft + on.offsetWidth > tabs.clientWidth) tabs.scrollLeft = on.offsetLeft - 24;
+  placeLarger();
   size();
 }
 
@@ -474,9 +491,14 @@ function show(kind) {
 let larger = document.getElementById('larger');
 function hosted(context) {
   Object.keys(context || {}).forEach(function (key) { host[key] = context[key]; });
-  let modes = host.availableDisplayModes, open = host.displayMode === 'fullscreen';
+  let open = host.displayMode === 'fullscreen';
   if (answer && open !== wide) { wide = open; show(now); }
-  larger.hidden = !(modes && modes.indexOf && modes.indexOf(open ? 'inline' : 'fullscreen') >= 0);
+  placeLarger();
+}
+/** Offered for a list, where there is more than a card holds; a conversation's card holds its one answer (CV4a). */
+function placeLarger() {
+  let modes = host.availableDisplayModes, open = host.displayMode === 'fullscreen';
+  larger.hidden = !(modes && modes.indexOf && modes.indexOf(open ? 'inline' : 'fullscreen') >= 0) || (CONVERSATION.indexOf(now) >= 0 && !open);
   larger.textContent = open ? '⤡' : '⤢';
   nameLarger();
 }

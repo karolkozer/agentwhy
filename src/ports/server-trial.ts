@@ -3,6 +3,8 @@
 /** A server to start once, as an app starts one: a program and its words, with no shell between. */
 export interface ServerTrialRun {
   readonly run: readonly string[];
+  /** What the app's table sets in the server's environment, over what it inherits (`2026-11-25-what-a-hook-runs.md` WR12). */
+  readonly env?: Readonly<Record<string, string>>;
   readonly folder: string;
   readonly timeoutMs: number;
 }

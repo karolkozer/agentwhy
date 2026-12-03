@@ -106,6 +106,10 @@ included. It isn't something you have to remember to open.
 **Come back any time.** Write `open agentwhy` in Claude Code or Codex. The page opens in your browser, and your AI gives
 you its address. [Where it works](docs/reference.md#opening-the-page-again).
 
+Write `update agentwhy` for a new version: the newest agentwhy opens, and **Update** on its page moves your project to it.
+If a release from before the phrase set your project up, paste the sentence under [Start](#start) again instead.
+[What it runs](docs/reference.md#updating-agentwhy).
+
 **Or just ask.** With the plugin in Claude Code, ask your AI in your own words: *is everything okay?*, *which conversations
 had something to fix?*, *how many times did you open which file?* The answer is a card in the chat, drawn by agentwhy from
 its own records, and your AI adds a sentence. Codex's desktop app shows the card too, once its switch in Settings is on.
@@ -234,6 +238,10 @@ Blocking is not a lock either. It stops the obvious tries, like asking for the f
 print it, but a small program your AI writes and runs, a file name it puts together while working, or another tool
 connected to your AI can still get past. That is what the report is for, and when a saved record is incomplete, the
 report says so.
+It doesn't see what a package your AI installs does while it installs: an install script runs as the package manager's
+own step, not as anything your AI calls. npm can stop such scripts itself, with `strict-allow-scripts=true` in the
+project's `.npmrc` (measured on npm 11.19). In a Claude Code conversation, the report shows when your AI installed a
+package after a web page it read named it, and says when npm reported that an install script ran.
 
 **It found something. What do I do now?**
 Change the keys in the file it names, and nothing else. For each key, sign in to the service it belongs to, like your
@@ -274,7 +282,7 @@ Every command, flag and hook, each AI's details, and what each word on the page 
 
 | Claim | How to check it |
 |---|---|
-| **Nothing goes over the internet.** The only connection it opens is a small server on `127.0.0.1`, so the page can save what you mark as done. `--no-serve` skips even that. The one download is npm's, the first time `npx` fetches the package. | Turn off Wi-Fi and run it: it behaves the same. Or, while it runs, `lsof -nP -iTCP -a -c node` lists only a `127.0.0.1` listener. |
+| **Nothing goes over the internet.** The only connection it opens is a small server on `127.0.0.1`, so the page can save what you mark as done. `--no-serve` skips even that. The one download is npm's, the first time `npx` fetches the package, and again when you write `update agentwhy`. | Turn off Wi-Fi and run it: it behaves the same. Or, while it runs, `lsof -nP -iTCP -a -c node` lists only a `127.0.0.1` listener. |
 | **Your keys never reach the report.** Values are replaced before the report is built, and the code's types forbid a raw value there. | Open a report and search it for a key you know is in your `.env`. |
 | **No AI model is asked.** Every finding comes from reading the records, by rules. | Run it offline with no API key set: the result is the same. |
 | **One dependency, pinned.** Only [`@clack/prompts`](https://www.npmjs.com/package/@clack/prompts), for the questions `init` asks. 6 small packages in total. | `npm ls --omit=dev --all` in the installed package. |

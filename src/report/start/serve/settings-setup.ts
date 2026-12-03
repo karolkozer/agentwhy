@@ -17,7 +17,7 @@ export interface ToldListWriter {
  * `yes` is given because the page's own confirm step (R56) is the consent R7 asks for, off a terminal; the setup
  * is built with `interactive: false`, so no question is ever opened.
  */
-export async function settingsChangeToSetup(setup: SetupUseCase, change: SettingsChange): Promise<SettingsAnswer> {
+export async function settingsChangeToSetup(setup: SetupUseCase, change: SettingsChange, copies?: () => Promise<string>): Promise<SettingsAnswer> {
   // A pattern `init` would not write is refused here, before anything runs (R46, R59). `init` itself only says "Not
   // written" and goes on with the rest - an answer that reads as success, and a page that reloads on success would
   // show the list unchanged with no reason at all.
@@ -62,7 +62,7 @@ export async function settingsChangeToSetup(setup: SetupUseCase, change: Setting
     return { outcome: result.outcome, output: result.output };
   }
   if (change.change === 'scope') return scope(setup, change);
-  if (change.change === 'uninstall') return uninstall(setup, change);
+  if (change.change === 'uninstall') return uninstall(setup, change, copies);
   if (change.change === 'mode') return { outcome: 'refused', output: 'This page cannot change what is told: agentwhy has no told lists to write here.' };
   if (change.change === 'move') return move(setup, change);
   if (change.change === 'edit') return edit(setup, change.from, change.pattern, change.where);
@@ -123,7 +123,7 @@ async function scope(setup: SetupUseCase, change: Extract<SettingsChange, { read
  * F59: `init --remove --watch --refuse --unprotect …` for each file the page named, the local one first. The first
  * failure stops the rest and is said: a file already done stays done, and the page, read again, shows what is left.
  */
-async function uninstall(setup: SetupUseCase, change: Extract<SettingsChange, { readonly change: 'uninstall' }>): Promise<SettingsAnswer> {
+async function uninstall(setup: SetupUseCase, change: Extract<SettingsChange, { readonly change: 'uninstall' }>, copies?: () => Promise<string>): Promise<SettingsAnswer> {
   const said: string[] = [];
   let written = false;
   for (const file of ['local', 'shared'] as const) {
@@ -150,6 +150,9 @@ async function uninstall(setup: SetupUseCase, change: Extract<SettingsChange, { 
     if (out.outcome !== 'written' && out.outcome !== 'unchanged') return { outcome: out.outcome, output: said.filter(Boolean).join('\n') };
     written ||= out.outcome === 'written';
   }
+  // WR11: once every hook this uninstall named is out, the copies kept in the home folder that no hook runs are taken away.
+  // A step that failed above returned before this, so a copy a hook still left in place is never judged unused.
+  if (copies !== undefined) said.push((await copies()).trim());
   return { outcome: written ? 'written' : 'unchanged', output: said.filter(Boolean).join('\n') };
 }
 
