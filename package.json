@@ -1,6 +1,6 @@
 {
   "name": "@agentwhy/cli",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Blocks the obvious ways an AI agent reads your secrets, then shows what got through",
   "type": "module",
   "license": "Apache-2.0",

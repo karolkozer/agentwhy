@@ -85,15 +85,27 @@ test('a list\'s tabs stand over what they change, and the one pressed is the one
 });
 
 // The maintainer, 2026-12-03: "ja chce prosta odpowiedz a jak cos to raport sie otworzy".
+test('a conversation\'s switch opens its steps in place, its height following the side open', async () => {
+  const drawn = drawCard({ about: 'summary', lang: 'en', conversation }, { host: { hostContext: { availableDisplayModes: ['inline', 'fullscreen'], displayMode: 'inline' } } });
+  await new Promise((done) => setImmediate(done));
+  tabsOf(drawn)[1]?.click();
+  assert.deepEqual(tabsOf(drawn).map((one) => one.getAttribute('aria-current')), [null, 'true']);
+  assert.equal(drawn.room(), '', 'nothing scrolled inside');
+  const none = drawCard({ about: 'summary', lang: 'en', conversation: { ...conversation, steps: { ...conversation.steps, n: 0, leftOut: 0, list: [], moments: [] } } });
+  assert.ok(tabsOf(none).every((one) => one.parent?.hidden === true), 'no switch to steps that are not there');
+  assert.deepEqual(tabsOf(drawCard({ about: 'files', lang: 'en', conversation })), [], 'an answer asked for by its kind has none');
+});
+
 test('a conversation\'s card is one answer: what happened, its files, what to do, and the report', async () => {
   const drawn = drawCard({ about: 'summary', lang: 'en', conversation }, { host: { hostContext: { availableDisplayModes: ['inline', 'fullscreen'], displayMode: 'inline' } } });
   await new Promise((done) => setImmediate(done));
   const text = drawn.text();
-  assert.deepEqual(tabsOf(drawn), [], 'no tabs');
+  // The maintainer, 2026-12-04: one switch to its steps and back, and no other tab.
+  assert.deepEqual(tabsOf(drawn).map((one) => one.textContent), ['Summary', 'Steps'], 'one switch');
   assert.equal(larger(drawn), false, 'nothing to open larger');
   assert.equal(drawn.room(), '', 'no room kept, nothing scrolled inside');
   assert.match(text, /^Needs you/m);
-  assert.doesNotMatch(text, /Press one|\[|\]/);
+  assert.doesNotMatch(text.replace(/^Summary\s*Steps/, ''), /Press one|\[|\]/);
   const coloured = drawn.spans().filter((one) => /^t-/.test(one.className)).map((one) => one.textContent);
   assert.ok(coloured.includes(`${conversation.numbers.read} private files`), coloured.join('|'));
   assert.equal(drawn.buttons().filter((one) => one.textContent === 'Fix it').length, 1, 'one box of what to do');
@@ -172,9 +184,12 @@ test('the map says how many steps of each look there are', () => {
   assert.doesNotMatch(text, /3 Nothing private/);
 });
 
-// The maintainer, 2026-11-25: the card on the report's sky; 2026-12-03 (CV4a): its points read as specks, so a flat one.
-test('the card stands on a flat background, with no glow or points on it', () => {
-  assert.doesNotMatch(cardPage('en'), /class="bd|bd-star/);
+// The maintainer, 2026-11-25: the card on the report's sky; 2026-12-04: taking it away with CV4a was a bug, for every card.
+test('the card stands on the report\'s sky, its glow and points', () => {
+  const page = cardPage('en');
+  assert.match(page, /class="bd"/);
+  assert.match(page, /bd-star/);
+  assert.match(page, /\.bd\{background:radial-gradient\([^)]*var\(--glow\)/);
   assert.ok(cardPage('en').length < 120_000);
 });
 
