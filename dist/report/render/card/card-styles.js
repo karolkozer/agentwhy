@@ -6,6 +6,7 @@
  */
 export const CARD_STYLE = String.raw `
 html,body{background:var(--card)}
+.bd{background:radial-gradient(900px 420px at 60% -140px,var(--glow) 0%,var(--glow-mid) 55%,var(--bg) 100%)}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left;cursor:pointer}
 code{font:500 12.5px var(--mono);background:var(--white-07);border:1px solid var(--white-10);border-radius:6px;padding:1px 7px;overflow-wrap:anywhere}
 #card{position:relative;z-index:1;padding:18px 22px;font-size:15px;line-height:1.5}

@@ -23,7 +23,8 @@ export const toolDescription = (drawn) => [
     drawn
         ? 'The person sees the card: add one or two short sentences in their language and never retell, list or draw a table of it. Say only'
         : 'In this app no card is drawn and the person sees nothing of the answer: give them its words in their language - a list of conversations as a table of when, conversation, where and what happened, without the #names. Say only',
-    'what the text says; where it does not say, say that agentwhy\'s record does not say. Never call anything safe, clean or secure, and',
+    'what the text says; where it does not say, say that agentwhy\'s record does not say. After an answer about one conversation, end with',
+    'one short question offering what more it shows of it: its steps, files, helpers or the report. Never call anything safe, clean or secure, and',
     'never say who stopped something. Do not open, read or search any file to answer. With report, open the address with your in-app',
     'browser or preview tool if you have one, else give it as a link.',
 ].join(' ');
