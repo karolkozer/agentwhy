@@ -115,7 +115,10 @@ test('what the model is told of the card never asks it to retell it, and never l
   const description = (await ask(server().messages, 'tools/list')).result.tools[0].description as string;
   assert.match(description, /one or two short sentences/i);
   assert.match(description, /never/i);
-  assert.ok(description.length < 1800);
+  // The maintainer, 2026-12-04: after a conversation's card the AI says what more it can show.
+  assert.match(description, /what more it shows of it: its steps, files, helpers or the report/);
+  // Every word of it is in each conversation's prompt (CVB13): it stays short.
+  assert.ok(description.length < 1900, String(description.length));
 });
 
 // CV13, CVB23 (measured in Claude Code 2.1.308): the terminal's card is handed a text block's own `_meta` and nothing of the result's,
@@ -341,6 +344,10 @@ test('where Codex draws no card the AI is told to give the words, and everywhere
   assert.match(terminal, /Never call anything safe, clean or secure/);
   for (const params of [{ clientInfo: { name: 'codex-mcp-client' }, capabilities: ui }, { clientInfo: { name: 'claude-code' }, capabilities: {} }, {}]) {
     assert.match(await described(params), /The person sees the card/);
+  }
+  // The maintainer, 2026-12-04: Codex as Claude Code - after a conversation the AI offers what more it shows, card or words.
+  for (const params of [{ clientInfo: { name: 'codex-mcp-client' }, capabilities: ui }, { clientInfo: { name: 'codex-mcp-client' }, capabilities: {} }]) {
+    assert.match(await described(params), /what more it shows of it: its steps, files, helpers or the report/);
   }
 });
 
