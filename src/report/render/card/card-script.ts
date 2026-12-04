@@ -22,7 +22,7 @@ speak(document.documentElement.lang);
 let view = document.getElementById('view'), tabs = document.getElementById('tabs'), where = document.getElementById('where');
 let wide = false, last = 0, host = {}, can = null, room = 0, roomAt = 0, several = false, TALL = 560, card = document.getElementById('card');
 let answer = null, now = null, asked = 0, waiting = {}, handed = false, side = 0;
-let CONVERSATION = ['summary', 'steps', 'files', 'helpers', 'todo'], LIST = ['okay', 'conversations', 'often'];
+let CONVERSATION = ['summary', 'steps', 'files', 'helpers', 'todo'], LIST = ['okay', 'conversations', 'often'], SWITCH = ['summary', 'steps'];
 let GROUPS = ['attention', 'fixed', 'tracked', 'stopped', 'seen', 'none', 'partly', 'failed'];
 let GROUP_TONE = { attention: 'coral', fixed: 'mint', tracked: 'sand', stopped: 'mint', seen: 'blue', none: 'grey', partly: 'amber', failed: 'amber' };
 let LOOK_TONE = { read: 'coral', guard: 'coral', fixed: 'mint', allowed: 'sand', opened: 'blue', name: 'blue', stopped: 'mint', none: 'grey', unchecked: 'amber', failed: 'amber' };
@@ -467,10 +467,12 @@ function show(kind) {
   let data = fill(kind);
   view.scrollTop = 0;
   where.textContent = data ? whereOf(kind) : '';
-  // A conversation's card is one answer (CV4a): only a list's card has tabs.
-  let offered = answer && answer.list && LIST.indexOf(kind) >= 0 ? LIST.filter(function (one) { return holds(one); }) : [];
+  // A list's card has its tabs; a conversation's one answer has one switch, to its steps and back (CV4a as amended 2026-12-04).
+  let listed = answer && answer.list && LIST.indexOf(kind) >= 0;
+  let offered = listed ? LIST.filter(function (one) { return holds(one); }) : answer && answer.conversation && SWITCH.indexOf(kind) >= 0 ? SWITCH.filter(function (one) { return holds(one); }) : [];
   tabs.hidden = offered.length < 2;
-  steady(offered, kind);
+  // Its height follows the side open: nothing is scrolled inside a conversation's card.
+  steady(listed ? offered : [], kind);
   tabs.textContent = '';
   let on = null;
   offered.forEach(function (one) {

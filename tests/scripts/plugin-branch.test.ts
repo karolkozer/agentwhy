@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -36,8 +37,13 @@ const branchScript = (await import(new URL('../../scripts/plugin-branch.mjs', im
 // Windows, where these five would fail on the fakes alone.
 const POSIX_ONLY = { skip: process.platform === 'win32' };
 
+/**
+ * A bare repository - the one standing in for GitHub - is named with `--git-dir`, never found from its folder: where git is
+ * set to `safe.bareRepository=explicit`, as the Claude desktop app's terminal sets it, a bare repository is not found so.
+ */
 async function git(cwd: string, ...args: string[]): Promise<string> {
-  return (await execFileAsync('git', args, { cwd })).stdout;
+  const bare = existsSync(join(cwd, 'HEAD')) && !existsSync(join(cwd, '.git'));
+  return (await execFileAsync('git', bare ? ['--git-dir', cwd, ...args] : args, { cwd })).stdout;
 }
 
 const IDENTITY = {

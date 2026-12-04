@@ -9,6 +9,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 <!-- Add unreleased changes here. -->
 
+## [0.11.1] - 2026-12-04
+
+### Fixed
+
+- **The card in the chat has its background again.** 0.11.0 drew every card on a flat grey: the glow and points of
+  agentwhy's pages are back, on a conversation's card, on the list of conversations and on an answer about one kind.
+- **A conversation's card shows its steps again.** A switch, *Summary | Steps*, opens what your AI did step by step
+  without leaving the chat, and after the card your AI offers what more it can show - the steps, the files, the helpers
+  or the report. In Claude Code and in Codex alike.
+
 ## [0.11.0] - 2026-12-03
 
 ### Added
