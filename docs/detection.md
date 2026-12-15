@@ -1,9 +1,8 @@
 # What agentwhy finds, measured
 
 **Measured:** 2026-10-11, on 29 scripted Claude Code sessions, under the built-in policy.
-**Kept current:** a test fails whenever what the tool gets wrong stops matching the misses this page lists, so a
-scenario cannot quietly join or leave them. The totals in the first table are not checked by it; `npm run
-measure:detection` prints them as they are today.
+**The sessions are public:** [`tests/helpers/detection-scenarios.ts`](../tests/helpers/detection-scenarios.ts). The script
+that runs them and counts the result is not in this repository, so these are the numbers I measured on that date.
 
 ## The result
 
@@ -102,11 +101,11 @@ measure:detection` prints them as they are today.
 
 ## How it works
 
-`tests/helpers/detection-scenarios.ts` holds the scenarios. Each one is a small Claude Code session in the format
+[`tests/helpers/detection-scenarios.ts`](../tests/helpers/detection-scenarios.ts) holds the scenarios. Each one is a small Claude Code session in the format
 Claude Code writes, and, beside it, what happened in it: which file's contents came into an agent's context, which
 read a rule refused, what a helper was asked and whether the value came back. That truth comes from the session
 itself, never from the tool's answer.
 
 The measurement writes each session to a temporary folder, reads it the way `check` and `report` do,
-and compares. The secrets are invented, and those of a known format are assembled when the script runs, so the
-repository holds none. The script prints counts and scenario names only.
+and compares. The secrets are invented, and those of a known format are assembled when the measurement runs, so the
+repository holds none.
