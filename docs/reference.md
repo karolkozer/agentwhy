@@ -1,7 +1,8 @@
 # Reference
 
 Everything the [README](../README.md) leaves out: the commands, the flags, what the report shows, and the
-limits of what this tool can tell you.
+limits of what this tool can tell you. How to install it is in [install.md](install.md), and what it says in the chat in
+[everyday-use.md](everyday-use.md).
 
 ## Commands
 
@@ -145,7 +146,7 @@ touched.
 | `--on value \| reached \| refused` | which findings are said. `value` is a value from a protected file in the conversation; `reached` adds a protected file opened with no value found; `refused` adds an attempt a rule stopped, which asks for nothing and says a rule held |
 | `--clean off \| once \| every-turn` | when a turn that found nothing says so. `once` is the default: the first quiet turn says the session is being watched, which is what silence cannot say. A quiet turn of a session that was not quiet says both, so a clean turn never reads as a clean session |
 | `--say agent \| line` | how a value in the conversation is said. `agent`, the default: the turn is kept open and your own agent says it and offers to open the report, with the line beside it. Only in the terminal and the editor extension, never in `claude -p`. `line`: the grey line alone |
-| `--notify chat,terminal,os` | where a notice is shown |
+| `--notify chat,terminal,os` | where a notice is shown. `os`, the system notification, works on a Mac only |
 | `--everywhere` | your answer for every project, instead of this one |
 | `--reset` | take this project's answers out, or with `--everywhere`, yours |
 
@@ -254,19 +255,37 @@ The same session, on the terminal:
 
 ## The pages, in pictures
 
-The [README](../README.md#what-you-see) shows the Conversations page, one file's story and Step by step. The rest of a
-report, on the same demo project:
+The pictures are of a made-up demo project.
+
+**Conversations.** Every conversation agentwhy found this week, and which of them opened something private.
+
+![The Conversations page: nine conversations this week, three of them marked as needing attention](screenshots/conversations.png)
 
 **Your to-do list.** One conversation, opened: the private file your AI read, and a **Fix it** button that walks you
-through making it safe.
+through what to do.
 
 ![The to-do list of one conversation: a private .env file was opened, with a Fix it button](screenshots/to-do-list.png)
+
+**What happened.** The story of one file, step by step: who read it, where it was repeated, and where it ended up.
+
+![What happened to this file, as a story: a helper read the keys, repeated them in a message and passed them back](screenshots/what-happened-story.png)
+
+The same story as a diagram, from your request to the file:
+
+![What happened to this file, as a diagram: you, your AI, a helper, the .env file, and the point where it was exposed](screenshots/what-happened-diagram.png)
 
 **The full record.** One file's story again, as one line for every time the file was opened:
 
 ![What happened to this file, as the full record: a table of each event with its time, tool and result](screenshots/what-happened-full-record.png)
 
-**Files.** Everything your AI opened, with the private files on top and whether each one is blocked or tracked.
+**Step by step.** What your AI did in one conversation, in order, a helper's work included. Where a rule stopped your AI
+from opening a file, it says how many more times the same AI tried that file, and whether every try was stopped. In Claude
+Code it also names the AI model behind your AI and each helper, as the saved record names it, not as the AI describes
+itself.
+
+![Step by step: your AI gave work to a helper, a rule stopped the helper from opening .env twice, and its third try read the file](screenshots/step-by-step.png)
+
+**Files.** The files agentwhy found your AI opened, with the private files on top and whether each one is blocked or tracked.
 
 ![The Files page: four files opened, one of them private](screenshots/files.png)
 
@@ -369,7 +388,7 @@ in full.
 ### Where it works
 
 Claude Code - in the terminal, in code editors and in the Claude desktop app - and Codex, in the terminal, in VS
-Code's panel and in the ChatGPT/Codex desktop app. GitHub Copilot's CLI and desktop app, for reports, and for blocking
+Code's panel and in the ChatGPT/Codex desktop app. On a Mac, GitHub Copilot's CLI and desktop app too, for reports, and for blocking
 once you turn it on: **Block in Copilot too** in Settings, or `agentwhy init --copilot`, adds a file of agentwhy's own to
 your `~/.copilot/hooks`. Copilot in VS Code is blocked by the same file, and its conversations are in the reports, read
 from the log VS Code keeps of each chat (measured on macOS) - the files VS Code itself handed Copilot included. Not
@@ -540,9 +559,16 @@ to block on its page. Turn it off or remove it where you added it: the Plugins w
   does not know). What actually holds is a sandbox, or keeping secrets out of files with a
   secret manager: if there is nothing on disk to read, there is nothing to expose from disk.
 - **It does not see what an installed package runs.** A package's install script runs as the package manager's own
-  step, so no hook of any AI sees it and `refuse` cannot stop it. The report shows the install and the page before it;
-  it does not judge the package. npm can stop install scripts itself: `strict-allow-scripts=true` in
-  the project's `.npmrc` (measured on npm 11.19).
+  step, so no hook agentwhy uses sees it and `refuse` cannot stop it. In a Claude Code conversation the report can show
+  the install and the web page your AI read before it; it does not judge the package. Since 11.16, npm has a setting for
+  install scripts: `strict-allow-scripts=true` in the project's `.npmrc`. In a test, npm 11.19.0 refused the script.
+  npm 10.9.9, which comes with Node 22, does not know the setting: it ignored it without a warning and the script ran.
+  `npm --version` says which one you have.
+- **It cannot take a file back.** Once your AI has opened a file, agentwhy can only tell you which one, so you know what to
+  change.
+- **It does not cover the file tools an MCP server adds.** `refuse` checks shell commands, not what a file tool from an MCP
+  server opens, and the report counts a path given to such a tool as a mention, not a read
+  ([`mcp-read`](detection.md#why-each-miss-happens)).
 - **It is not an audit trail**, and it is not a security assessment of your project.
 - **It does not judge intent.** It reports what the record holds, and says when the record is incomplete.
 

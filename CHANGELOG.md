@@ -9,6 +9,38 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 <!-- Add unreleased changes here. -->
 
+## [0.11.2] - 2026-12-15
+
+agentwhy itself works as it did in 0.11.1: this release changes what its documentation says.
+
+### Changed
+
+- **The README is shorter.** It gives the command to run near the top, says right under it that agentwhy is not a
+  sandbox, and shows a new animation, a reconstruction on made-up data. Much of the rest moved:
+  [every way to install agentwhy](docs/install.md) and [everyday use](docs/everyday-use.md) have pages of their own, and
+  the pictures of a report are in [the reference](docs/reference.md#the-pages-in-pictures).
+- **Windows is named as early, and not measured yet.** The README put it beside the Mac. [The install
+  page](docs/install.md#windows) lists what is different there today.
+- **Everything on this computer is measured in one place so far.** Refusing the obvious tries at your logins was
+  measured in Claude Code's terminal on a Mac. Codex, VS Code, the desktop apps and Windows are not measured yet, and
+  [the install page](docs/install.md#everything-on-this-computer) says so.
+- **The reference names more limits.** `refuse` does not check what a file tool from an MCP server opens, and the system
+  notification works on a Mac only.
+
+### Fixed
+
+- **Sentences that promised too much are gone from the README.** It said that your AI can't open a file you block, that
+  agentwhy tells you when a try gets past it, and that you get a report of every conversation and every file. agentwhy
+  refuses the obvious tries, not all of them, and a report can miss a read:
+  [what it finds and what it misses](docs/detection.md). The README also said that agentwhy shows you the exact lines it
+  adds to your settings. `agentwhy init`, typed in a terminal, is where you can see them before you say yes.
+- **`strict-allow-scripts=true`, npm's setting for install scripts, needs npm 11.16 or later.** The README and the
+  reference did not say that an older npm lacks it. npm 10.9.9, which comes with Node 22, ignored the setting without a
+  warning, and the install script ran. Both now say so. If you use the setting, check your version with `npm --version`.
+- **The README and the page of measurements no longer send you to `npm run measure:detection`.** This repository does
+  not hold that script. The 29 sessions it ran are public, and
+  [the page](docs/detection.md) says the numbers are from the day they were measured.
+
 ## [0.11.1] - 2026-12-04
 
 ### Fixed
