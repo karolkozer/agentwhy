@@ -5,7 +5,7 @@ import { unquote } from '../redaction/value-shapes.ts';
 import type { SessionModel } from '../session-model.ts';
 import { codeReadsNamedFile, printsContentOnly } from './command-line.ts';
 import { printedOutput } from './printed-output.ts';
-import { readsContentBesideNames, type ProtectedAccess } from './protected-access.ts';
+import { foldersPrinted, readsContentBesideNames, type ProtectedAccess } from './protected-access.ts';
 
 /**
  * A value an agent read out of a protected resource (`specs/2026-09-15-what-came-back.md` R3). **Raw content**, alive only for
@@ -74,7 +74,7 @@ export function protectedValues(model: SessionModel, accesses: readonly Protecte
 
     const inputs = group.filter((access) => access.source === 'input');
     const named = [...new Set(inputs.map((access) => access.path))];
-    if (named.length > 0 && (event.resultShape === 'content' || printsContentOnly(event.commands))) {
+    if (named.length > 0 && (event.resultShape === 'content' || (printsContentOnly(event.commands) && foldersPrinted(event).length === 0))) {
       for (const line of content.split('\n')) add(event.agentId, named, line);
     } else if (named.length > 0 && readsContentBesideNames(event)) {
       // SWO1: a file's text beside a directory's names. Only a `KEY=value` line is the file's: a name `ls` printed is not

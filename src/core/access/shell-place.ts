@@ -1,6 +1,6 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
-import { posix, resolve } from 'node:path';
+import { dirname, posix, resolve, win32 } from 'node:path';
 import { startsAtDrive, withSlashes } from '../drive-path.ts';
 import { simpleCommandsIn } from './command-line.ts';
 import { findExcludedAt, findPatternAt, findPatternWords, searchPatternWords } from './search-reach.ts';
@@ -47,6 +47,19 @@ export function placesIn(command: string, start: ShellPlace, parsed: SimpleComma
     places.push(at);
   }
   return places;
+}
+
+/**
+ * `2026-12-16-a-file-from-gits-history.md` PV4: every folder a path of git's history may count from - each place of the line
+ * and every folder above it, nearest first. One of them is the repository's top folder; which one is not known here.
+ */
+export function withFoldersAbove(places: readonly ShellPlace[]): readonly ShellPlace[] {
+  const found = new Map<string, ShellPlace>();
+  for (const place of places) {
+    const above = startsAtDrive(place.workingDirectory) ? win32.dirname : dirname;
+    for (let folder = place.workingDirectory; !found.has(folder); folder = above(folder)) found.set(folder, { ...place, workingDirectory: folder });
+  }
+  return [...found.values()];
 }
 
 /**
@@ -115,7 +128,9 @@ const WINDOWS_SHELLS: readonly { readonly names: ReadonlySet<string>; readonly f
  */
 export function foldersUnknown(command: string, parsed: SimpleCommands = simpleCommandsIn(command)): boolean {
   const listsOnly = findOnlyLists(command, parsed);
-  return parsed.some(({ program, args }) => {
+  return parsed.some(({ program, args, elsewhere }) => {
+    // `a-file-from-gits-history` PV5: a git sent to another repository.
+    if (elsewhere === true) return true;
     const name = baseName(program);
     if (name === 'find' && listsOnly) return false;
     if (WALKS_ELSEWHERE.has(name) || name === 'eval') return true;
