@@ -1,7 +1,7 @@
 import { unquote } from '../redaction/value-shapes.js';
 import { codeReadsNamedFile, printsContentOnly } from './command-line.js';
 import { printedOutput } from './printed-output.js';
-import { readsContentBesideNames } from './protected-access.js';
+import { foldersPrinted, readsContentBesideNames } from './protected-access.js';
 const KEYED = /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*[=:]\s*(.*)$/;
 const JSON_KEYED = /^"[^"]+"\s*:\s*("[^"]*"|[^,\s]+)/;
 /**
@@ -52,7 +52,7 @@ export function protectedValues(model, accesses) {
             continue;
         const inputs = group.filter((access) => access.source === 'input');
         const named = [...new Set(inputs.map((access) => access.path))];
-        if (named.length > 0 && (event.resultShape === 'content' || printsContentOnly(event.commands))) {
+        if (named.length > 0 && (event.resultShape === 'content' || (printsContentOnly(event.commands) && foldersPrinted(event).length === 0))) {
             for (const line of content.split('\n'))
                 add(event.agentId, named, line);
         }

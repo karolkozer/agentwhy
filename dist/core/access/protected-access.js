@@ -3,9 +3,9 @@
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { startsAtDrive, withSlashes } from '../drive-path.js';
 import { holds, protectionOf } from '../policy/policy.js';
-import { addressesNothing, codeReadsNamedFile, commandPathCandidates, fileOperandsIn, namedOnlyInCodeText, openedWithoutPrinting, printedAmongOthers, printsContent, printsContentBesideNames, printsContentOnly, simpleCommandsIn } from './command-line.js';
+import { addressesNothing, codeReadsNamedFile, commandPathCandidates, fileOperandsIn, filesByPlaceIn, filesFromRootIn, namedOnlyInCodeText, openedWithoutPrinting, printedAmongOthers, printsContent, printsContentBesideNames, printsContentOnly, printsHistory, simpleCommandsIn } from './command-line.js';
 import { listingPathCandidates } from './listing.js';
-import { excludedNames, foldersUnknown, gitBashDrive, listedFolder, listingSections, located, patternWords, placeAt, placedListed, placedWords, placesIn, sectionFolder, UNKNOWN_VARIABLE } from './shell-place.js';
+import { excludedNames, foldersUnknown, gitBashDrive, listedFolder, listingSections, located, patternWords, placeAt, placedListed, placedWords, placesIn, sectionFolder, UNKNOWN_VARIABLE, withFoldersAbove } from './shell-place.js';
 import { shapedLikePath } from './path-shape.js';
 import { printedOutput } from './printed-output.js';
 import { pathTokens, stringsIn } from './path-tokens.js';
@@ -100,7 +100,8 @@ function accessesOf(event, policy, home, root) {
     const places = placesOf(event, home, parsed);
     // FN6: a word read in a folder no line here follows is met by its name, as `refuse` meets it, so the two agree.
     const drive = separatesWithBackslash(places, root);
-    const where = { ...(places === undefined ? {} : { places }), unplaced: event.commands.some((command, at) => foldersUnknown(command, parsed[at])), drive };
+    const where = { ...(places === undefined ? {} : { places }), unplaced: event.commands.some((command, at) => foldersUnknown(command, parsed[at])), drive,
+        fromRoot: new Set(filesFromRootIn(parsed.flat())) };
     const fromInput = dedupe([
         ...protectedTargets(event.targets, policy, places, drive),
         // NX1: a name a `find` leaves out is no name the call saw.
@@ -110,7 +111,7 @@ function accessesOf(event, policy, home, root) {
         }), policy, { allowWhitespace: true, ...where }),
         // SW17: what a printing program was given to open is a file by position, so a bare name still meets a wildcard
         // rule - `cat demo.env` read a key under the `.env` wildcard, and nothing here called it a file.
-        ...protectedPathsAmong(fileOperandsIn(event.commands), policy, { allowWhitespace: true, positional: true, ...where }),
+        ...protectedPathsAmong(filesByPlaceIn(event.commands), policy, { allowWhitespace: true, positional: true, ...where }),
     ]);
     const named = new Set(fromInput.map(([path]) => path));
     // Only a listing says the call reached what it names. The content of a file that mentions `.env` says the
@@ -188,7 +189,7 @@ export function wordsPlaced(event, home, root, parsed = event.commands.map((comm
     const placed = new Map(placedWords(event.commands, home, parsed, event.workingDirectory));
     const ran = ranElsewhere(event, root, parsed);
     if (ran === undefined)
-        return placed;
+        return withoutFromRoot(placed, root, parsed.flat());
     for (const { program, args } of parsed.flat()) {
         for (const word of [program, ...args]) {
             if (!placed.has(word) && placeableHere(word))
@@ -199,7 +200,21 @@ export function wordsPlaced(event, home, root, parsed = event.commands.map((comm
     for (const word of event.commands.flatMap(commandPathCandidates))
         if (!placed.has(word) && placeableHere(word))
             placed.set(word, resolve(ran, word));
-    return placed;
+    return withoutFromRoot(placed, root, parsed.flat());
+}
+/**
+ * `2026-12-16-a-file-from-gits-history.md` PV6: a path that counts from a repository's top folder is not placed in the folder
+ * the command ran in - `cd src && git show HEAD:docs/note.md` is no `src/docs/note.md`. It stays as written, which is how the
+ * project's own files are named. Run outside the project it keeps its place there, so it is not taken for the project's.
+ */
+function withoutFromRoot(placed, root, simples) {
+    const fromRoot = new Set(filesFromRootIn(simples));
+    if (fromRoot.size === 0)
+        return placed;
+    // A word another command of the line also names is that command's, where it ran.
+    const elsewhere = new Set(simples.flatMap(({ args, fromRoot: own = [] }) => args.filter((word) => !own.includes(word))));
+    const inside = (file) => root === undefined || !/^\.\.(?:[\\/]|$)/.test(relative(root, file)) && !isAbsolute(relative(root, file));
+    return new Map([...placed].filter(([word, file]) => !fromRoot.has(word) || elsewhere.has(word) || !inside(file)));
 }
 /** RW16: a word read in a folder by its place there - relative, and rewritten by nothing the shell does to it. */
 function placeableHere(word) {
@@ -421,7 +436,19 @@ export function searchOf(event) {
  * reads it: this is the one place that decision is made.
  */
 export function readsContent(event) {
-    return event.resultShape === 'content' || (event.resultShape === 'listing' && printsContentOnly(event.commands));
+    return event.resultShape === 'content' || (event.resultShape === 'listing' && printsContentOnly(event.commands) && foldersPrinted(event).length === 0);
+}
+/** What `git show` prints above the names in a folder of a version: `tree HEAD:config`, then an empty line. */
+const FOLDER_OF_A_VERSION = /^tree (.+)\r?\n\r?\n/gm;
+/**
+ * `2026-12-16-a-file-from-gits-history.md` PV7: the line's own words that turned out to be folders of a version, of which
+ * git printed the names and no text. Asked per word: `git show HEAD:config HEAD:.env` prints names, then a file.
+ */
+export function foldersPrinted(event) {
+    if (!printsHistory(event.commands))
+        return [];
+    const headed = [...(printedOutput(event) ?? '').matchAll(FOLDER_OF_A_VERSION)].map((match) => (match[1] ?? ''));
+    return headed.length === 0 ? [] : fileOperandsIn(event.commands).filter((word) => headed.some((object) => object.endsWith(`:${word}`)));
 }
 /**
  * Whether what came back is the text of **this** file: the call printed what it named (`readsContent`), or the code an
@@ -441,7 +468,13 @@ export function readsContentOf(event, path) {
  * SWO1): `cd apps && ls -la && cat .env`. Its `KEY=value` lines are the files'; the rest is read as a listing, as before.
  */
 export function readsContentBesideNames(event) {
-    return event.resultShape === 'listing' && !readsContent(event) && printsContentBesideNames(event.commands);
+    if (event.resultShape !== 'listing' || readsContent(event))
+        return false;
+    if (printsContentBesideNames(event.commands))
+        return true;
+    // PV7: the names are those of a version's folder, and the line printed a file as well.
+    const folders = foldersPrinted(event);
+    return folders.length > 0 && printsContentOnly(event.commands) && fileOperandsIn(event.commands).some((word) => !folders.includes(word));
 }
 /**
  * Whether this call handed back the text of this one file (S3): it printed what it named, an interpreter's code opened
@@ -460,7 +493,8 @@ export function printsTextOf(event, path) {
         return true;
     if (event.outcome !== 'blocked' && listedPrints(event, path))
         return true;
-    return readsContentBesideNames(event) && fileOperandsIn(event.commands).some((word) => sameFile(word) === sameFile(path));
+    const folders = foldersPrinted(event);
+    return readsContentBesideNames(event) && fileOperandsIn(event.commands).some((word) => sameFile(word) === sameFile(path) && !folders.includes(word));
 }
 /**
  * Whether a printer on this call's line printed this private file where the line's other programs print no file's text -
@@ -481,7 +515,8 @@ function printedBesideOthersIn(event) {
     if (event.outcome !== 'succeeded' || event.result?.stage !== 'model')
         return [];
     const lines = (printedOutput(event) ?? '').split('\n');
-    return printedAmongOthers(event.commands).filter((word) => !diagnosed(lines, word));
+    const folders = foldersPrinted(event);
+    return printedAmongOthers(event.commands).filter((word) => !diagnosed(lines, word) && !folders.includes(word));
 }
 /**
  * Whether this call showed the text of the protected file this access is (S3): the file's own lines were in what the
@@ -620,14 +655,15 @@ function pathsInCommand(command, policy, place, operandsOnly, searchWalked = tru
     const parsed = simpleCommandsIn(command);
     const how = new Map();
     const places = place === undefined ? undefined : placesIn(command, place, parsed);
-    const where = { ...(places === undefined ? {} : { places }), unplaced: foldersUnknown(command, parsed), how, drive: separatesWithBackslash(places, undefined) };
+    const where = { ...(places === undefined ? {} : { places }), unplaced: foldersUnknown(command, parsed), how, drive: separatesWithBackslash(places, undefined),
+        fromRoot: new Set(filesFromRootIn(parsed)) };
     // FND9: which were met only by their name, so a refusal can say the file it protects is another one of that name.
     return dedupe([
         // FNB29: a search's own pattern, and a listing `find`'s, open no file - for the hook, which stops what would. The report
         // keeps them: a name the agent looked for is the name it saw (P32a).
         ...(operandsOnly ? [] : protectedPathsAmong(withoutPatterns(command, parsed, searchWalked), policy, { allowWhitespace: true, ...where })),
         // SW17, exactly as `accessesOf` reads it, so the hook and the report never disagree about a bare operand.
-        ...protectedPathsAmong(fileOperandsIn([command]), policy, { allowWhitespace: true, positional: true, ...where }),
+        ...protectedPathsAmong(filesByPlaceIn([command]), policy, { allowWhitespace: true, positional: true, ...where }),
     ]).map(([path, pattern]) => (how.get(path) === 'name' ? [path, pattern, true] : [path, pattern]));
 }
 /** FNB29: the words of a line that may name a file, less the programs' own patterns (`patternWords`). */
@@ -795,7 +831,7 @@ function protectedPathsAmong(candidates, policy, options = {}) {
         if (found.has(sameFile(candidate)))
             continue;
         const written = protectionFor(policy, candidate, options.positional === true);
-        const placed = written === undefined ? placedMatch(policy, candidate, options.positional === true, options.places) : undefined;
+        const placed = written === undefined ? placedMatch(policy, candidate, options.positional === true, options.fromRoot?.has(candidate) === true && options.places !== undefined ? withFoldersAbove(options.places) : options.places) : undefined;
         const exact = written ?? placed?.protection;
         const protection = exact ?? (options.unplaced === true || UNKNOWN_VARIABLE.test(candidate) ? protectionByName(policy, candidate) : undefined);
         if (protection === undefined)
