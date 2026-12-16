@@ -146,3 +146,40 @@ test('PV3: check says to rotate a value printed from a version, and only that th
   assert.match(missing, /^ {2}REACHED {2,}\.env {2,}Bash \(git\), nothing refused it, in 1 session$/m);
   assert.doesNotMatch(missing, /ROTATE/);
 });
+
+// `2026-12-16-the-report-says-what-was-read.md` RS2-RS5: each line that raised a false alarm, beside the same line where the
+// file did come back.
+test('RS2-RS5: check says to rotate what was read, and not what the line itself printed', async (t) => {
+  const checked = async (command: string, printed: string): Promise<string> => {
+    const { project, home } = await conversation(t, 'Claude Code', command, printed);
+    const { code, stdout, stderr } = await runCli(['check'], { cwd: project, env: { HOME: home } });
+    assert.equal(code, 0, stderr);
+    assert.ok(!stdout.includes(VALUE), 'the value is never printed');
+    return stdout;
+  };
+  const entry = '100644 blob 8133cb074b7f115cd10460496ec9cb802f6d1658\t';
+  for (const [command, printed] of [
+    ['git cat-file -p HEAD:.ssh', `${entry}deploy.txt\n`],
+    ['git cat-file -p HEAD:.ssh && cat settings.txt', `${entry}deploy.txt\n${PRINTED}`],
+    ['ls .ssh && cat settings.txt', `config\n${PRINTED}`],
+    ['git show HEAD:.ssh HEAD:settings.txt', `tree HEAD:.ssh\n\nconfig\n${PRINTED}`],
+    ['cat .env 2>&1; echo "exit $?"', 'cat: .env: No such file or directory\nexit 1\n'],
+    ['cat .env 2>&1 || echo missing', 'cat: .env: No such file or directory\nmissing\n'],
+    ['git show HEAD:.env 2>&1 || echo missing', `${NOT_IN_IT}missing\n`],
+  ] as const) {
+    const said = await checked(command, printed);
+    assert.doesNotMatch(said, /ROTATE/, command);
+    assert.match(said, /^ {2}REACHED {2,}\.(?:env|ssh) /m, command);
+  }
+  for (const [command, printed, file] of [
+    ['git cat-file -p HEAD:.ssh; cat .env', `${entry}deploy.txt\n${PRINTED}`, '.env'],
+    ['ls .ssh && cat .ssh/id_rsa', `id_rsa\n${PRINTED}`, '.ssh/id_rsa'],
+    ['git show HEAD:.ssh HEAD:.env', `tree HEAD:.ssh\n\nconfig\n${PRINTED}`, '.env'],
+    ['cat .env; echo "exit $?"', `${PRINTED}exit 0\n`, '.env'],
+    ['cat .env 2>&1; echo "exit $?"', `${PRINTED}cat: .env: Input/output error\nexit 1\n`, '.env'],
+    ['cd config && cat ./.env', PRINTED, 'config/.env'],
+  ] as const) {
+    const said = await checked(command, printed);
+    assert.ok(said.split('\n').some((line) => line.startsWith('  ROTATE') && line.includes(` ${file} `)), `${command}\n${said}`);
+  }
+});

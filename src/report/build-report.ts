@@ -5,7 +5,8 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { CODE_LANGUAGES, programsIn, type CodeLanguage } from '../core/access/command-line.ts';
 import { everydayReach, printedLines, printsOnly, protectedAccesses, readsContent, readsContentBesideNames, readsContentOf, shownOutputs, showsTextOf, wholePathOf, type ProtectedAccess } from '../core/access/protected-access.ts';
 import { wordsPlaced } from '../core/access/protected-access.ts';
-import { keyedLines } from '../core/access/protected-values.ts';
+import { textBesideNames } from '../core/access/protected-values.ts';
+import { mayHavePrinted } from '../core/access/whose-lines.ts';
 import { nextLandings, type OnwardLanding } from '../core/access/next-landings.ts';
 import { filesTracedIn, followedFrom, returnsOf, traceValues, type DelegationReturn, type TracedValues } from '../core/access/returns.ts';
 import { landingsOf, valueUses, type LandingText, type ValueUse } from '../core/access/uses.ts';
@@ -423,14 +424,14 @@ function privateFilesOf(model: SessionModel, accesses: readonly ProtectedAccess[
     const besideNames = readsContentBesideNames(event);
     // The files this call printed the text of: every one it named where it prints what it names, and the ones an
     // interpreter's code named and opened (2026-10-07) - a line may name a file its code says nothing about.
-    const printing = besideNames || readsContent(event) ? paths : paths.filter((path) => readsContentOf(event, path));
+    const printing = besideNames || readsContent(event) ? mayHavePrinted(event, paths) : paths.filter((path) => readsContentOf(event, path));
     if (printing.length === 0) continue;
     if (printing.length > 1) {
       for (const path of printing) (fileOf(path) as { mixed: boolean }).mixed = true;
       continue;
     }
     const file = fileOf(printing[0] as string);
-    if (file !== undefined) readInto(file, besideNames ? keyedLines(content).join('\n') : content, redactor);
+    if (file !== undefined) readInto(file, besideNames ? textBesideNames(event, content).join('\n') : content, redactor);
   }
 
   /*

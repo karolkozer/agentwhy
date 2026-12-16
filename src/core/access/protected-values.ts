@@ -1,11 +1,12 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
-import type { ToolUseId } from '../event.ts';
+import type { ToolEvent, ToolUseId } from '../event.ts';
 import { unquote } from '../redaction/value-shapes.ts';
 import type { SessionModel } from '../session-model.ts';
-import { codeReadsNamedFile, printsContentOnly } from './command-line.ts';
+import { codeReadsNamedFile, printsContentBesideNames, printsContentOnly } from './command-line.ts';
 import { printedOutput } from './printed-output.ts';
-import { foldersPrinted, readsContentBesideNames, type ProtectedAccess } from './protected-access.ts';
+import { readsContentBesideNames, type ProtectedAccess } from './protected-access.ts';
+import { ENTRY, foldersHeaded, foldersPrinted, mayHavePrinted } from './whose-lines.ts';
 
 /**
  * A value an agent read out of a protected resource (`specs/2026-09-15-what-came-back.md` R3). **Raw content**, alive only for
@@ -73,13 +74,15 @@ export function protectedValues(model: SessionModel, accesses: readonly Protecte
     if (event === undefined || content === undefined) continue;
 
     const inputs = group.filter((access) => access.source === 'input');
-    const named = [...new Set(inputs.map((access) => access.path))];
+    // RS3: of the files it named, those its lines may be from - not a folder it only listed.
+    const printing = new Set(mayHavePrinted(event, inputs.map((access) => access.word ?? access.path)));
+    const named = [...new Set(inputs.filter((access) => printing.has(access.word ?? access.path)).map((access) => access.path))];
     if (named.length > 0 && (event.resultShape === 'content' || (printsContentOnly(event.commands) && foldersPrinted(event).length === 0))) {
       for (const line of content.split('\n')) add(event.agentId, named, line);
     } else if (named.length > 0 && readsContentBesideNames(event)) {
       // SWO1: a file's text beside a directory's names. Only a `KEY=value` line is the file's: a name `ls` printed is not
       // a value, and tracing one would find it in every answer that mentions the file.
-      for (const line of keyedLines(content)) add(event.agentId, named, line);
+      for (const line of textBesideNames(event, content)) add(event.agentId, named, line);
     } else {
       // An interpreter whose own code opened the file: its output is read as the file's, against the files it named.
       // FN11: code names a file by the word the line wrote; the value lands on the path recorded for it.
@@ -96,10 +99,20 @@ export function protectedValues(model: SessionModel, accesses: readonly Protecte
 }
 
 /**
+ * The text of a call's files where it also printed names (`readsContentBesideNames`): the `KEY=value` lines (SWO1) - but where
+ * the names are `git cat-file`'s alone, which no line of a file is mistaken for, every other line
+ * (`2026-12-16-the-report-says-what-was-read.md` RS2).
+ */
+export function textBesideNames(event: ToolEvent, content: string): string[] {
+  if (printsContentBesideNames(event.commands) || foldersHeaded(event).length > 0) return keyedLines(content);
+  return content.split('\n').filter((line) => !ENTRY.test(line));
+}
+
+/**
  * The lines of a call's output shaped `KEY=value`, `"key": "value"` or `//registry/:key=value` (SWO1): where a file's
  * text is printed beside a directory's names, these are the file's, and no line `ls` prints has that shape.
  */
-export function keyedLines(content: string): string[] {
+function keyedLines(content: string): string[] {
   return content.split('\n').filter((raw) => {
     const line = raw.replace(LINE_NUMBER, '').trim();
     return !line.startsWith('#') && (JSON_KEYED.test(line) || KEYED.test(line) || REGISTRY_KEYED.test(line));

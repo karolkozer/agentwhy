@@ -9,6 +9,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 <!-- Add unreleased changes here. -->
 
+## [0.11.4] - 2026-12-16
+
+### Fixed
+
+- **A report no longer tells you to change a key that was never printed.** After `cat .env 2>&1 || echo missing` in a folder
+  with no `.env`, `agentwhy check` took the word `missing` for the file's content and said to rotate `.env`. The same
+  happened with `cat .env 2>&1; echo "exit $?"` and `git show HEAD:.env 2>&1 || echo missing`. Now `.env` is listed
+  as `REACHED`, with nothing to change. Where the output does not show that the file was not opened, as after
+  `cat .env 2>/dev/null || echo "not there"`, the warning stays.
+- **A list of names is not a value.** `git cat-file -p HEAD:.ssh` prints which files are in a folder. The report page counted that
+  list as private text the AI read, and after `git cat-file -p HEAD:.ssh && cat settings.txt`, `agentwhy check` said to
+  rotate `.ssh`. Now `.ssh` is listed as `REACHED`, with nothing to change.
+- **A value is named with the file it came from.** After `ls .ssh && cat settings.txt` or
+  `git show HEAD:.ssh HEAD:settings.txt`, a setting from `settings.txt` was reported as read from `.ssh`. After
+  `ls .ssh && cat .env`, `agentwhy check` still says to rotate `.env`, and no longer `.ssh`. One limit stays: after
+  `ls .ssh && cat .ssh/id_rsa`, it lists an SSH key as `REACHED`, not `ROTATE`. Change that key too.
+- **The right folder after `cd`.** `cd config && cat ./.env` was reported as `.env`. Now the report says `config/.env`, as it
+  does for `cat .env` there.
+
+What agentwhy blocks did not change.
+
 ## [0.11.3] - 2026-12-16
 
 ### Fixed
