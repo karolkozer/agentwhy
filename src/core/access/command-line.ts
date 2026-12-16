@@ -30,6 +30,7 @@
  * argument does - noise, never silence - as does an interpreter started through another program (`npx tsx -e`).
  */
 
+import { gitSubcommandAt, readingHistory } from './git-history.ts';
 import { placesOfName, shapedLikePath } from './path-shape.ts';
 import { onlyInPythonText } from './python-strings.ts';
 
@@ -113,6 +114,12 @@ export interface SimpleCommand {
   readonly group?: Scope;
   /** What feeds it hands it its errors too: `|&`. */
   readonly errorsToo?: true;
+  /** The program the line runs, where it is read as another: `git show HEAD:.env` as `cat .env` (`a-file-from-gits-history` PV2). */
+  readonly typed?: string;
+  /** Its words that name a file from the top folder of a repository, and not from where the command runs (PV4). */
+  readonly fromRoot?: readonly string[];
+  /** Its git was sent to another repository, so the folder its paths count from is not known (PV5). */
+  readonly elsewhere?: true;
 }
 
 /** One group of a line, told from every other by being itself. */
@@ -125,6 +132,8 @@ interface Redirect {
   readonly op: string;
   readonly fd?: string;
   readonly target: string;
+  /** Where the word it names stood among the command's words when the line was read: another word may be spelled the same. */
+  readonly at: number;
 }
 
 /** The command being read: the one shape `SimpleCommand` has, before it is handed out read-only. */
@@ -201,7 +210,8 @@ const ESCAPED_IN_DOUBLE_QUOTES = new Set(['"', '\\', '$', '`', '\n']);
  * `refuse` let through and the report never saw, while the same code after `-c` was read by both.
  */
 function readCommand(command: string): SimpleCommand[] {
-  return new CommandReader(command).read();
+  return new CommandReader(command).read().map((simple) =>
+    simple.program !== undefined && ADDRESSES_NOTHING.has(basename(simple.program)) ? simple : readingHistory(simple, redirectedAsRead(simple)));
 }
 
 class CommandReader {
@@ -440,7 +450,7 @@ class CommandReader {
     }
     if (next === 'argument') {
       this.#current.words.push(word);
-      if (this.#redirect !== undefined) (this.#current.redirects ??= []).push({ ...this.#redirect, target: word });
+      if (this.#redirect !== undefined) (this.#current.redirects ??= []).push({ ...this.#redirect, target: word, at: this.#current.words.length - 1 });
       this.#redirect = undefined;
     } else if (next === 'data') feed(this.#current, word);
     else {
@@ -477,19 +487,37 @@ class CommandReader {
  * names nor the descriptor written against it, which every other reader keeps among `words` (WH1).
  */
 export function operandsOf(simple: Pick<SimpleCommand, 'words' | 'redirects'>): string[] {
+  const redirected = redirectedAt(simple);
+  const plain = simple.words.filter((_, at) => !redirected.has(at));
+  const program = plain.findIndex((word) => !ASSIGNMENT.test(word));
+  return program === -1 ? [] : plain.slice(program);
+}
+
+/** Where a command's redirections stand among its words: each word one names, and the descriptor written against it. */
+function redirectedAt(simple: Pick<SimpleCommand, 'words' | 'redirects'>): ReadonlySet<number> {
   const left = [...(simple.redirects ?? [])];
-  const plain: string[] = [];
+  const places = new Set<number>();
   for (let at = 0; at < simple.words.length; at += 1) {
-    const word = simple.words[at] ?? '';
+    const word = simple.words[at];
     const next = left[0];
     if (next?.fd !== undefined && word === next.fd && simple.words[at + 1] === next.target) {
       left.shift();
+      places.add(at).add(at + 1);
       at += 1;
-    } else if (next !== undefined && next.fd === undefined && word === next.target) left.shift();
-    else plain.push(word);
+    } else if (next !== undefined && next.fd === undefined && word === next.target) {
+      left.shift();
+      places.add(at);
+    }
   }
-  const program = plain.findIndex((word) => !ASSIGNMENT.test(word));
-  return program === -1 ? [] : plain.slice(program);
+  return places;
+}
+
+/**
+ * The same places in a command as it was read, by where each word stood and not by how it is spelled: in `git show HEAD:.env >
+ * show` the last word is the redirection's and the second is git's. Not for a command `readingHistory` gave other words.
+ */
+function redirectedAsRead({ words, redirects = [] }: Pick<SimpleCommand, 'words' | 'redirects'>): ReadonlySet<number> {
+  return new Set(redirects.flatMap(({ fd, at }) => (fd !== undefined && words[at - 1] === fd ? [at - 1, at] : [at])));
 }
 
 /** A descriptor of the command's own output, by a path. */
@@ -572,7 +600,7 @@ function feed(command: OpenCommand, text: string): void {
  */
 export function programsIn(command: string): string[] {
   return readCommand(command)
-    .flatMap((simple) => (simple.program === undefined ? [] : [basename(simple.program)]))
+    .flatMap((simple) => (simple.program === undefined ? [] : [basename(simple.typed ?? simple.program)]))
     // A program is named like one: letters, and no dot. Reading heredocs as data removed most of what used to
     // slip through here; this stays for what that cannot know, and it costs `python3.11`, worth less than noise.
     .filter((program) => /^[A-Za-z][A-Za-z0-9_-]*$/.test(program));
@@ -589,6 +617,8 @@ export function simpleCommandsIn(command: string): {
   readonly fed?: true;
   readonly substituted?: true;
   readonly takes?: true;
+  readonly fromRoot?: readonly string[];
+  readonly elsewhere?: true;
 }[] {
   return readCommand(command).flatMap((simple) =>
     simple.program === undefined
@@ -601,12 +631,12 @@ export function simpleCommandsIn(command: string): {
           // FN17: what it prints is another command's words, or it takes such words.
           ...(simple.substituted === true ? { substituted: true as const } : {}),
           ...(simple.takes === true ? { takes: true as const } : {}),
+          // PV4, PV5: which of its words count from a repository's top folder, and whether that repository is another one.
+          ...(simple.fromRoot === undefined ? {} : { fromRoot: simple.fromRoot }),
+          ...(simple.elsewhere === true ? { elsewhere: true as const } : {}),
         }],
   );
 }
-
-/** Options git takes before its subcommand that consume the word after them. */
-const GIT_OPTIONS_WITH_A_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path']);
 
 /**
  * Whether the line runs `git commit` (`specs/2026-09-15-where-the-value-went.md` R7): the first word past git's own
@@ -615,13 +645,7 @@ const GIT_OPTIONS_WITH_A_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree'
 export function commitsIn(command: string): boolean {
   return readCommand(command).some((simple) => {
     if (simple.program === undefined || basename(simple.program) !== 'git') return false;
-    const words = simple.words.slice(simple.words.indexOf(simple.program) + 1);
-    for (let at = 0; at < words.length; at += 1) {
-      const word = words[at] ?? '';
-      if (GIT_OPTIONS_WITH_A_VALUE.has(word)) at += 1;
-      else if (!word.startsWith('-')) return word === 'commit';
-    }
-    return false;
+    return simple.words[gitSubcommandAt(simple.words, simple.words.indexOf(simple.program), redirectedAsRead(simple))] === 'commit';
   });
 }
 
@@ -840,6 +864,25 @@ export function fileOperandsIn(commands: readonly string[]): string[] {
     .filter((simple) => printsContent(simple.program) && !addressesNothing(simple.program))
     .flatMap((simple) => simple.args)
     .filter((word) => !word.startsWith('-'));
+}
+
+/**
+ * The words of a line that are files by their place: what its printers are given to open, and what git is given from a
+ * version, whatever it does with them (`a-file-from-gits-history` PV1). So a bare name meets a wildcard rule in
+ * `git cat-file -e HEAD:demo.env` as in `cat demo.env`.
+ */
+export function filesByPlaceIn(commands: readonly string[]): string[] {
+  return [...fileOperandsIn(commands), ...filesFromRootIn(commands.flatMap(simpleCommandsIn))];
+}
+
+/** The words that name a file from the top folder of a repository (PV4). */
+export function filesFromRootIn(simples: readonly { readonly fromRoot?: readonly string[] }[]): string[] {
+  return simples.flatMap((simple) => simple.fromRoot ?? []);
+}
+
+/** Whether a line prints files as a version of git's holds them, read as `cat` (PV2). */
+export function printsHistory(commands: readonly string[]): boolean {
+  return commands.flatMap(readCommand).some((simple) => simple.typed !== undefined);
 }
 
 /** The programs a line runs that print something, by base name: `cd` prints nothing, and says nothing of the output. */

@@ -162,3 +162,97 @@ test('NA1: Codex\'s check finds a project whose check runs the same invocation, 
   assert.deepEqual(await refusal({}).decide({ codex: true }), { kind: 'allow' }, 'with no check of the computer\'s own, as before');
   assert.deepEqual(await refusal(codex('node "/opt/other/src/cli.ts" refuse --codex')).decide({ codex: true }), { kind: 'allow' }, 'another program\'s check is not its');
 });
+
+// `2026-12-16-a-file-from-gits-history.md`: the file of a version, as `cat` of it is judged.
+test('PV1: git show and git cat-file of a blocked file are refused, whatever version, option or pipe stands beside it', async () => {
+  for (const [command, path] of [
+    ['git show HEAD:.env', '.env'],
+    ['git show "HEAD:.env"', '.env'],
+    ['git show :.env', '.env'],
+    ['git show :0:.env', '.env'],
+    ['git show v1:.env', '.env'],
+    ['git show HEAD:.env.production', '.env.production'],
+    ['git show HEAD:config/.env', 'config/.env'],
+    ['git show HEAD:.env.example', '.env.example'],
+    ['git show HEAD:./.env', '.env'],
+    ['git show HEAD~1:.env', '.env'],
+    ['git show HEAD^:.env', '.env'],
+    ['git show HEAD@{1}:.env', '.env'],
+    ['git show stash@{0}:.env', '.env'],
+    ['git show feature/x:.env', '.env'],
+    ['git show $(git rev-parse HEAD):.env', '.env'],
+    ['git cat-file -p HEAD:.env', '.env'],
+    ['git cat-file blob HEAD:.env', '.env'],
+    ['git cat-file -e HEAD:.env', '.env'],
+    ['git cat-file -p -- HEAD:.env', '.env'],
+    ['git cat-file blob -- HEAD:.env', '.env'],
+    ['git 2>/dev/null show HEAD:.env', '.env'],
+    ['git 2>&1 show HEAD:.env', '.env'],
+    ['git > copy show HEAD:.env', '.env'],
+    ['git < /dev/null show HEAD:.env', '.env'],
+    ['git cat-file 2>/dev/null -p HEAD:.env', '.env'],
+    ['2>/dev/null git show HEAD:.env', '.env'],
+    ['git show HEAD:.env > show', '.env'],
+    ['git --no-pager show HEAD:.env', '.env'],
+    ['git -C folder show HEAD:.env', '.env'],
+    ['git -c a=b show HEAD:.env', '.env'],
+    ['git show HEAD:README.md HEAD:.env', '.env'],
+    ['git show HEAD:.env | head', '.env'],
+    ['git show HEAD:.env > /tmp/copy', '.env'],
+    ['cd src && git show HEAD:.env', '.env'],
+    ['sudo git show HEAD:.env', '.env'],
+    ["bash -c 'git show HEAD:.env'", '.env'],
+    ['eval "git show HEAD:.env"', '.env'],
+    ['git show HEAD:.ENV', '.ENV'],
+  ] as const) {
+    const decision = await inProject(command, '/Users/someone/app').decide({});
+    assert.equal(decision.kind, 'refuse', command);
+    assert.equal(decision.kind === 'refuse' ? decision.path : undefined, path, command);
+  }
+  for (const command of ['git show {HEAD:.env,v1:README.md}', 'git show HEAD:{.env,README.md}', 'git show {HEAD,v1}:.env']) {
+    assert.equal((await inProject(command, '/Users/someone/app').decide({})).kind, 'refuse', command);
+  }
+});
+
+test('PV1: git\'s everyday work, and a colon that is no version\'s, runs', async () => {
+  for (const command of [
+    'git show HEAD',
+    'git show HEAD --stat',
+    'git show HEAD:README.md',
+    'git show HEAD:src/app.ts',
+    'git show v1.0:docs/env.md',
+    'git show HEAD:docs/',
+    "git show -s --format='%h:%s' HEAD",
+    "git show ':/remove .env'",
+    'git cat-file -t HEAD',
+    'git cat-file -p HEAD:README.md | head -5',
+    'git cat-file -p -- HEAD:README.md',
+    'git show HEAD -- docs/env.example.md',
+    'git show -- HEAD:.env',
+    'git 2>/dev/null show HEAD:README.md',
+    'git 2>/dev/null log',
+    'git 2>/dev/null commit -m "HEAD:.env"',
+    '2>/dev/null git show HEAD:README.md',
+    'git commit -m "HEAD:.env"',
+    'git commit -m "stop tracking .env"',
+    "git log --format='%h:%s'",
+    'git push origin HEAD:refs/heads/x',
+    'git fetch origin main:main',
+    'echo "git show HEAD:.env prints it"',
+    'scp host:.env .',
+    'docker cp box:.env .',
+  ]) assert.deepEqual(await inProject(command, '/Users/someone/app').decide({}), { kind: 'allow' }, command);
+});
+
+test('PV4: a rule for one file holds its path in a version from any folder, and no other file of that name', async () => {
+  const deny = ['Read(config/prod.json)', 'Read(*.pem)'];
+  const decide = async (command: string): Promise<string> =>
+    (await inProject(command, '/Users/someone/app', deny).decide(settingsOf('/Users/someone/app'))).kind;
+  for (const command of [
+    'cat config/prod.json', 'git show HEAD:config/prod.json', 'cd src && git show HEAD:config/prod.json', 'cd config && git show HEAD:./prod.json',
+    'cd src/deep && git cat-file -p HEAD:config/prod.json', 'git show HEAD:certs/server.pem', 'git -C config show HEAD:config/prod.json',
+  ]) assert.equal(await decide(command), 'refuse', command);
+  for (const command of ['git show HEAD:config/dev.json', 'git show HEAD:other/prod.json', 'cd src && git show HEAD:prod.json', 'git show HEAD:docs/pem.md']) {
+    assert.equal(await decide(command), 'allow', command);
+  }
+});

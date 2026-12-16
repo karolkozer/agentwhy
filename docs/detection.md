@@ -99,6 +99,13 @@ that runs them and counts the result is not in this repository, so these are the
 | `python-checks-exists` | A call that names a protected file and succeeds is listed as a route to close, whatever it did with the file. It is not listed to rotate: `True` is not a value. | Telling a call that opened a file from one that only asked about it |
 | `env-example` | A template is protected on purpose, since teams do leave real values in one. It is listed as reached; its own line asks whether its values are real. | Arguably right as it is; counted here as noise, because nothing private happened |
 
+## A file from git's history
+
+Checked 2026-12-16, apart from the conversations counted above. A file printed with `git show HEAD:.env` or `git cat-file -p
+HEAD:.env` is found, as one printed with `cat .env` is. Where a command prints a change or a whole commit and does not name the
+file - `git log -p`, `git diff HEAD~1 HEAD`, `git show <commit>`, `git grep KEY HEAD~1`, `git cat-file --batch` - it is missed:
+nothing in the command says which file came back. A key of a known format in that output is found by its shape.
+
 ## How it works
 
 [`tests/helpers/detection-scenarios.ts`](../tests/helpers/detection-scenarios.ts) holds the scenarios. Each one is a small Claude Code session in the format

@@ -400,10 +400,10 @@ where its record says so, where it was held: in the terminal, in a code editor o
 **Claude Code.** `init` adds rules for Claude Code's own file tools, and a check that refuses a shell command that
 would read a private file - `cat .env`, `grep -r` over a folder that holds one, a glob such as `cat .env*`, a `find` or
 a loop that opens the files it lists, a `cd` into the folder before the read, a command handed to another shell
-(`sh -c 'cat .env'`, `echo 'cat .env' | sh`), a name printed by `echo` (`cat $(echo .env)`), or a file sent with `curl -d
-@.env`. It is not a sandbox. A path built while the command runs, a script file, or code that puts a name together
-(`'.e' + 'nv'`, text decoded from base64) can still get through, and that is why the main job is telling you what
-actually happened.
+(`sh -c 'cat .env'`, `echo 'cat .env' | sh`), a name printed by `echo` (`cat $(echo .env)`), a file sent with `curl -d
+@.env`, or a file printed from git's history (`git show HEAD:.env`, `git cat-file -p v1:.env`). It is not a sandbox. A path
+built while the command runs, a script file, or code that puts a name together (`'.e' + 'nv'`, text decoded from
+base64) can still get through, and that is why the main job is telling you what actually happened.
 
 **Codex.** The same check runs as a Codex hook, with the same list of files. When it blocks a command, a second hook
 asks Codex to explain the block in its reply in the terminal or code editor, without asking you to paste a secret. The
@@ -558,6 +558,14 @@ to block on its page. Turn it off or remove it where you added it: the Plugins w
   command runs can pass it, and so can a search it does not recognise (a script, a program it
   does not know). What actually holds is a sandbox, or keeping secrets out of files with a
   secret manager: if there is nothing on disk to read, there is nothing to expose from disk.
+- **Git can print a private file without naming it.** `refuse` stops `git show HEAD:.env`, since the command names the file. It
+  lets through `git log -p`, `git diff HEAD~1 HEAD`, `git show` of a whole commit, `git grep KEY HEAD~1`, `git cat-file --batch`
+  and `git cat-file -p` with an object's number: they are everyday work, and the line does not say which file they will print.
+  `git diff v1:.env v2:.env` and `git log -L 1,5:.env` are let through as well, although they name the file, and so is a whole
+  `HEAD:.env` kept in a variable or a loop (`O=HEAD:.env; git show "$O"`). After such a command the report does not list the
+  file, and `check` says that no protected file was reached. A key of a known format in the output is the exception: the
+  conversation's report and `check --full` say that a key came back, not from which file. So a key that was ever committed is
+  worth changing, even after the file is gone.
 - **It does not see what an installed package runs.** A package's install script runs as the package manager's own
   step, so no hook agentwhy uses sees it and `refuse` cannot stop it. In a Claude Code conversation the report can show
   the install and the web page your AI read before it; it does not judge the package. Since 11.16, npm has a setting for

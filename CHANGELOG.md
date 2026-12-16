@@ -9,6 +9,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 <!-- Add unreleased changes here. -->
 
+## [0.11.3] - 2026-12-16
+
+### Fixed
+
+- **A private file read from git's history is blocked and reported.** `git show HEAD:.env` prints a file as a commit holds it,
+  also after you deleted it. agentwhy took `HEAD:.env` for the file's name, so the command ran and the report said nothing
+  private was reached. Now `git show` and `git cat-file` of a blocked file are refused where `cat .env` is, whatever the
+  commit, branch or tag, in Claude Code, Codex and GitHub Copilot. A report made today of an older conversation names
+  such a file too. After some commands, such as `git log -1; git show HEAD:.env`, it does not say that git printed the key:
+  change the key then as well. `git show HEAD`, `git show HEAD:README.md`, `git log`, `git diff`, `git commit` and `git push`
+  run as before.
+- **The reference says which git commands the block covers.** It covers `git show` and `git cat-file` with the file's name in
+  the command. `git log -p`, `git diff`, `git grep` in an older commit and `git show` of a whole commit run as before and can
+  print a private value: [the reference](docs/reference.md#what-it-does-not-do) says what the report shows after one.
+
 ## [0.11.2] - 2026-12-15
 
 agentwhy itself works as it did in 0.11.1: this release changes what its documentation says.
