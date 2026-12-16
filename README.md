@@ -155,6 +155,7 @@ first. You can take them out at any time.
 | **Key values are taken out before the report is built.** The code's types forbid a raw value there. In 29 scripted Claude Code sessions, no run of 8 characters from a secret reached a report. | Open a report and search it for a key you know is in your `.env`. |
 | **No AI model is asked.** Every finding comes from reading the records, by rules. | Run it offline with no API key set. In the same comparison, the report did not change. |
 | **One dependency, pinned.** Only [`@clack/prompts`](https://www.npmjs.com/package/@clack/prompts), for the questions `init` asks. 6 small packages in total. | `npm ls --omit=dev --all` in the installed package. |
+| **No known vulnerabilities reported as of 16 December 2026, in 0.11.3.** Snyk's public list had none for the package itself, and `npm audit` found none in it or the 6 packages it brings. | [Snyk's page for the package](https://security.snyk.io/package/npm/%40agentwhy%2Fcli), or `npm audit` in a folder where you installed it. |
 | **A release names the commit and the build it came from.** Every release after the first is published from a tagged commit by GitHub Actions, with [npm provenance](https://docs.npmjs.com/generating-provenance-statements). The first was published by hand, because npm lets a trusted publisher be set up only for a package that already exists. | The *Provenance* badge on npmjs.com, or `npm audit signatures`. |
 
 ### How well it works
