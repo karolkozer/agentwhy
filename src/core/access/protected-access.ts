@@ -7,7 +7,7 @@ import type { EventOutcome, RefusalSource, ToolEvent, ToolUseId } from '../event
 import { holds, protectionOf, type Policy, type ProtectedPath } from '../policy/policy.ts';
 import type { SessionModel } from '../session-model.ts';
 import type { ContentFingerprints } from './content-fingerprints.ts';
-import { addressesNothing, codeReadsNamedFile, commandPathCandidates, fileOperandsIn, filesByPlaceIn, filesFromRootIn, namedOnlyInCodeText, openedWithoutPrinting, printedAmongOthers, printsContent, printsContentBesideNames, printsContentOnly, printsHistory, simpleCommandsIn } from './command-line.ts';
+import { addressesNothing, codeReadsNamedFile, commandPathCandidates, fileOperandsIn, filesByPlaceIn, filesFromRootIn, namedOnlyInCodeText, openedWithoutPrinting, printedAmongOthers, printsContent, printsContentBesideNames, printsContentOnly, simpleCommandsIn } from './command-line.ts';
 import { listingPathCandidates, type ListingCandidate } from './listing.ts';
 import { excludedNames, foldersUnknown, gitBashDrive, listedFolder, listingSections, located, patternWords, placeAt, placedListed, placedWords, placesIn, sectionFolder, UNKNOWN_VARIABLE, withFoldersAbove, type ShellPlace, type SimpleCommands } from './shell-place.ts';
 import { shapedLikePath } from './path-shape.ts';
@@ -16,6 +16,7 @@ import { pathTokens, stringsIn } from './path-tokens.ts';
 import { outputIsClean, outputShowsReach } from './recorded-effect.ts';
 import { hitLines } from './search-output.ts';
 import { diagnosed, handsListedNames, matchesShellWord, printedNames, printedSearch, type PrintedSearch, printsListedNames, reachOf, wordLoopNames } from './search-reach.ts';
+import { foldersPrinted } from './whose-lines.ts';
 
 /**
  * Where the protected path was named. The distinction is the whole argument of this project (spec §5.4):
@@ -254,15 +255,32 @@ export function wordsPlaced(event: ToolEvent, home: string | undefined, root: st
   // FNO9's first kind, closed 2026-11-01: a relative `cd` from the folder the record names, as FN16 follows a listing's.
   const placed = new Map(placedWords(event.commands, home, parsed, event.workingDirectory));
   const ran = ranElsewhere(event, root, parsed);
-  if (ran === undefined) return withoutFromRoot(placed, root, parsed.flat());
-  for (const { program, args } of parsed.flat()) {
-    for (const word of [program, ...args]) {
-      if (!placed.has(word) && placeableHere(word)) placed.set(word, resolve(ran, word));
-    }
-  }
+  const words = [...parsed.flat().flatMap(({ program, args }) => [program, ...args]), ...event.commands.flatMap(commandPathCandidates)];
+  if (ran === undefined) return withBareNames(withoutFromRoot(placed, root, parsed.flat()), words);
   // The line's candidates beyond its simple words - a path inside code an interpreter is handed - are placed alike.
-  for (const word of event.commands.flatMap(commandPathCandidates)) if (!placed.has(word) && placeableHere(word)) placed.set(word, resolve(ran, word));
-  return withoutFromRoot(placed, root, parsed.flat());
+  for (const word of words) if (!placed.has(word) && placeableHere(word)) placed.set(word, resolve(ran, word));
+  return withBareNames(withoutFromRoot(placed, root, parsed.flat()), words);
+}
+
+/**
+ * `2026-12-16-the-report-says-what-was-read.md` RS5: an access keeps a word without its leading `./` (`sameFile`), so
+ * `cd config && cat ./.env` was asked for as `.env`, found nowhere, and reported as the top folder's. Each such name is placed
+ * too, where every way the line writes it leads to one file.
+ */
+function withBareNames(placed: ReadonlyMap<string, string>, words: readonly string[]): ReadonlyMap<string, string> {
+  const files = new Map<string, string | undefined>();
+  for (const word of words) {
+    const bare = sameFile(word);
+    const file = placed.get(word);
+    files.set(bare, !files.has(bare) || files.get(bare) === file ? file : undefined);
+  }
+  const all = new Map(placed);
+  for (const word of words) {
+    const bare = sameFile(word);
+    const file = files.get(bare);
+    if (bare !== word && file !== undefined) all.set(bare, file);
+  }
+  return all;
 }
 
 /**
@@ -505,19 +523,6 @@ export function searchOf(event: ToolEvent): PrintedSearch | undefined {
  */
 export function readsContent(event: ToolEvent): boolean {
   return event.resultShape === 'content' || (event.resultShape === 'listing' && printsContentOnly(event.commands) && foldersPrinted(event).length === 0);
-}
-
-/** What `git show` prints above the names in a folder of a version: `tree HEAD:config`, then an empty line. */
-const FOLDER_OF_A_VERSION = /^tree (.+)\r?\n\r?\n/gm;
-
-/**
- * `2026-12-16-a-file-from-gits-history.md` PV7: the line's own words that turned out to be folders of a version, of which
- * git printed the names and no text. Asked per word: `git show HEAD:config HEAD:.env` prints names, then a file.
- */
-export function foldersPrinted(event: ToolEvent): readonly string[] {
-  if (!printsHistory(event.commands)) return [];
-  const headed = [...(printedOutput(event) ?? '').matchAll(FOLDER_OF_A_VERSION)].map((match) => (match[1] ?? ''));
-  return headed.length === 0 ? [] : fileOperandsIn(event.commands).filter((word) => headed.some((object) => object.endsWith(`:${word}`)));
 }
 
 /**

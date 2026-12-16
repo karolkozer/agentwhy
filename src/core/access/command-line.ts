@@ -74,6 +74,11 @@ const PRINTS_NOTHING = new Set(['cd']);
  */
 const LISTS_NAMES = new Set(['ls', 'find', 'file']);
 
+/** Whether a program, by its base name, prints the names of what it is given and no file's text. */
+export function listsNames(program: string): boolean {
+  return LISTS_NAMES.has(basename(program));
+}
+
 /** One simple command as a shell would run it: the words it carries, and the one that names what runs. */
 export interface SimpleCommand {
   /** Every word, quoting removed. Heredoc markers, here-string operands and redirections are not among them. */
@@ -116,6 +121,8 @@ export interface SimpleCommand {
   readonly errorsToo?: true;
   /** The program the line runs, where it is read as another: `git show HEAD:.env` as `cat .env` (`a-file-from-gits-history` PV2). */
   readonly typed?: string;
+  /** It is `git cat-file`, which prints a folder with no heading over it (`the-report-says-what-was-read` RS2). */
+  readonly object?: true;
   /** Its words that name a file from the top folder of a repository, and not from where the command runs (PV4). */
   readonly fromRoot?: readonly string[];
   /** Its git was sent to another repository, so the folder its paths count from is not known (PV5). */
@@ -781,7 +788,7 @@ const JQ_PAIRS = new Set(['--arg', '--argjson', '--slurpfile', '--rawfile']);
  * its redirections names, the descriptor written against one, or jq's filter - its first operand, unless `-f` names one.
  * Past `--`, every word is an operand.
  */
-function ownOperands(program: string, simple: SimpleCommand): string[] {
+export function ownOperands(program: string, simple: SimpleCommand): string[] {
   const args = simple.words.slice(simple.words.indexOf(simple.program ?? '') + 1);
   const redirected = new Set((simple.redirects ?? []).flatMap(({ fd, target }) => (fd === undefined ? [target] : [fd, target])));
   const valued = OPTION_VALUES[program] ?? new Set<string>();
