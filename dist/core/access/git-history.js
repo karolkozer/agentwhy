@@ -110,6 +110,7 @@ export function readingHistory(simple, redirected) {
         ...simple, program: 'cat', typed: words[git] ?? program,
         words: [...words.slice(0, git), ...given.map((word) => `GIT_OPTION=${word.slice(word.indexOf('=') + 1)}`), 'cat', ...read.filter((_, at) => at > git && kept.has(at))],
         ...marks,
+        ...(words[start] === 'cat-file' ? { object: true } : {}),
     };
 }
 /**

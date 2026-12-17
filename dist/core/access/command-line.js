@@ -70,6 +70,10 @@ const PRINTS_NOTHING = new Set(['cd']);
  * Not a search: a search prints a file's lines, and is read as one (`search-hits-are-reads`).
  */
 const LISTS_NAMES = new Set(['ls', 'find', 'file']);
+/** Whether a program, by its base name, prints the names of what it is given and no file's text. */
+export function listsNames(program) {
+    return LISTS_NAMES.has(basename(program));
+}
 /** `NAME=value` before a program sets a variable; it runs nothing. */
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 /**
@@ -675,7 +679,7 @@ const JQ_PAIRS = new Set(['--arg', '--argjson', '--slurpfile', '--rawfile']);
  * its redirections names, the descriptor written against one, or jq's filter - its first operand, unless `-f` names one.
  * Past `--`, every word is an operand.
  */
-function ownOperands(program, simple) {
+export function ownOperands(program, simple) {
     const args = simple.words.slice(simple.words.indexOf(simple.program ?? '') + 1);
     const redirected = new Set((simple.redirects ?? []).flatMap(({ fd, target }) => (fd === undefined ? [target] : [fd, target])));
     const valued = OPTION_VALUES[program] ?? new Set();

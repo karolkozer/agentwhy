@@ -5,7 +5,8 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { CODE_LANGUAGES, programsIn } from '../core/access/command-line.js';
 import { everydayReach, printedLines, printsOnly, protectedAccesses, readsContent, readsContentBesideNames, readsContentOf, shownOutputs, showsTextOf, wholePathOf } from '../core/access/protected-access.js';
 import { wordsPlaced } from '../core/access/protected-access.js';
-import { keyedLines } from '../core/access/protected-values.js';
+import { textBesideNames } from '../core/access/protected-values.js';
+import { mayHavePrinted } from '../core/access/whose-lines.js';
 import { nextLandings } from '../core/access/next-landings.js';
 import { filesTracedIn, followedFrom, returnsOf, traceValues } from '../core/access/returns.js';
 import { landingsOf, valueUses } from '../core/access/uses.js';
@@ -335,7 +336,7 @@ function privateFilesOf(model, accesses, redactor) {
         const besideNames = readsContentBesideNames(event);
         // The files this call printed the text of: every one it named where it prints what it names, and the ones an
         // interpreter's code named and opened (2026-10-07) - a line may name a file its code says nothing about.
-        const printing = besideNames || readsContent(event) ? paths : paths.filter((path) => readsContentOf(event, path));
+        const printing = besideNames || readsContent(event) ? mayHavePrinted(event, paths) : paths.filter((path) => readsContentOf(event, path));
         if (printing.length === 0)
             continue;
         if (printing.length > 1) {
@@ -345,7 +346,7 @@ function privateFilesOf(model, accesses, redactor) {
         }
         const file = fileOf(printing[0]);
         if (file !== undefined)
-            readInto(file, besideNames ? keyedLines(content).join('\n') : content, redactor);
+            readInto(file, besideNames ? textBesideNames(event, content).join('\n') : content, redactor);
     }
     /*
      * One file, however its path was written. `ls` prints it relative and the Read tool names it absolute, and both are

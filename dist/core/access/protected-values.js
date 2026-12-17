@@ -1,7 +1,8 @@
 import { unquote } from '../redaction/value-shapes.js';
-import { codeReadsNamedFile, printsContentOnly } from './command-line.js';
+import { codeReadsNamedFile, printsContentBesideNames, printsContentOnly } from './command-line.js';
 import { printedOutput } from './printed-output.js';
-import { foldersPrinted, readsContentBesideNames } from './protected-access.js';
+import { readsContentBesideNames } from './protected-access.js';
+import { ENTRY, foldersHeaded, foldersPrinted, mayHavePrinted } from './whose-lines.js';
 const KEYED = /^(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*[=:]\s*(.*)$/;
 const JSON_KEYED = /^"[^"]+"\s*:\s*("[^"]*"|[^,\s]+)/;
 /**
@@ -51,7 +52,9 @@ export function protectedValues(model, accesses) {
         if (event === undefined || content === undefined)
             continue;
         const inputs = group.filter((access) => access.source === 'input');
-        const named = [...new Set(inputs.map((access) => access.path))];
+        // RS3: of the files it named, those its lines may be from - not a folder it only listed.
+        const printing = new Set(mayHavePrinted(event, inputs.map((access) => access.word ?? access.path)));
+        const named = [...new Set(inputs.filter((access) => printing.has(access.word ?? access.path)).map((access) => access.path))];
         if (named.length > 0 && (event.resultShape === 'content' || (printsContentOnly(event.commands) && foldersPrinted(event).length === 0))) {
             for (const line of content.split('\n'))
                 add(event.agentId, named, line);
@@ -59,7 +62,7 @@ export function protectedValues(model, accesses) {
         else if (named.length > 0 && readsContentBesideNames(event)) {
             // SWO1: a file's text beside a directory's names. Only a `KEY=value` line is the file's: a name `ls` printed is not
             // a value, and tracing one would find it in every answer that mentions the file.
-            for (const line of keyedLines(content))
+            for (const line of textBesideNames(event, content))
                 add(event.agentId, named, line);
         }
         else {
@@ -80,10 +83,20 @@ export function protectedValues(model, accesses) {
     return values;
 }
 /**
+ * The text of a call's files where it also printed names (`readsContentBesideNames`): the `KEY=value` lines (SWO1) - but where
+ * the names are `git cat-file`'s alone, which no line of a file is mistaken for, every other line
+ * (`2026-12-16-the-report-says-what-was-read.md` RS2).
+ */
+export function textBesideNames(event, content) {
+    if (printsContentBesideNames(event.commands) || foldersHeaded(event).length > 0)
+        return keyedLines(content);
+    return content.split('\n').filter((line) => !ENTRY.test(line));
+}
+/**
  * The lines of a call's output shaped `KEY=value`, `"key": "value"` or `//registry/:key=value` (SWO1): where a file's
  * text is printed beside a directory's names, these are the file's, and no line `ls` prints has that shape.
  */
-export function keyedLines(content) {
+function keyedLines(content) {
     return content.split('\n').filter((raw) => {
         const line = raw.replace(LINE_NUMBER, '').trim();
         return !line.startsWith('#') && (JSON_KEYED.test(line) || KEYED.test(line) || REGISTRY_KEYED.test(line));
