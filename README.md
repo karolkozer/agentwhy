@@ -8,9 +8,17 @@
 <h3 align="center">Your AI coding agent can read your <code>.env</code> without asking.</h3>
 
 <p align="center">
-  agentwhy refuses the obvious tries at the files you block, and looks through your saved AI chats for private files your AI
-  already opened.
+  See which private files Claude Code already opened in this project's saved conversations, before you change any setting:
 </p>
+
+```bash
+npx @agentwhy/cli check
+```
+
+It reads the last 7 days of this project's Claude Code conversations, prints what to act on, and writes nothing. Codex and
+GitHub Copilot conversations are not in `check`: they are on the page `npx @agentwhy/cli` opens. After that, agentwhy can
+refuse the obvious tries at the files you block, and look through your saved AI chats for private files your AI already
+opened.
 
 <p align="center">
   For Claude Code and Codex on a Mac. Windows: <a href="https://github.com/karolkozer/agentwhy/issues/36">early, tell us how it goes</a>. GitHub Copilot: Mac only.<br>
