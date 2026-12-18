@@ -9,6 +9,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 <!-- Add unreleased changes here. -->
 
+### Changed
+
+- **The README starts with `npx @agentwhy/cli check`.** Right under the headline it gives the command that reads the last 7 days
+  of this project's Claude Code conversations, prints what to act on, and writes nothing. It says that Codex and GitHub
+  Copilot conversations are not in `check`, and are on the page `npx @agentwhy/cli` opens. Refusing the obvious tries at the
+  files you block comes after that.
+
 ## [0.11.4] - 2026-12-16
 
 ### Fixed
