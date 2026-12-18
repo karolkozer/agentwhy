@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 <!-- Add unreleased changes here. -->
 
+## [0.11.5] - 2026-12-18
+
 ### Changed
 
 - **The README starts with `npx @agentwhy/cli check`.** Right under the headline it gives the command that reads the last 7 days
