@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import { paint } from '../../../shared/colour.js';
 import { table } from '../../../shared/text-table.js';
+import { INSTALLED_COMMAND } from '../../../shared/typed-invocation.js';
+import { wrap } from '../../../shared/wrap.js';
 import { needsAction } from '../actions-digest.js';
 import { refusedByRule } from '../../refusals.js';
+import { rangeFlag } from '../check-range.js';
 const INDENT = 2;
 /** How many files the brief view names before it says how many more there are (R15a). */
 const BRIEF_ROWS = 5;
@@ -13,25 +16,40 @@ const BRIEF_ROWS = 5;
  * gives way; the full view and the report print it whole.
  */
 const PATH_WIDTH = 46;
+/** How wide the full view's sentences run: what the lines written out below keep to. */
+const PROSE_WIDTH = 116;
+/**
+ * Sentences written out for an installed `agentwhy`, with the command as this person types it (R15b). The lines are broken
+ * again for a longer one, and never inside the command: half a command is what would be copied.
+ */
+function namedIn(command, lines) {
+    if (command === INSTALLED_COMMAND)
+        return lines;
+    const setup = ' init --refuse';
+    const unbroken = `${command}${setup}`.replaceAll(' ', '\0');
+    return wrap(lines.join(' ').replaceAll(`${INSTALLED_COMMAND}${setup}`, unbroken), PROSE_WIDTH).map((line) => line.replaceAll('\0', ' '));
+}
 /**
  * What to do about an open route depends on where the rules came from (R13). A rule a person can add is named only
  * where the person has no rules the tool read; a settings file already has them, and the route is the problem.
  */
 const OPEN_ROUTE_ADVICE = {
-    settings: () => [
+    settings: (_digest, command) => namedIn(command, [
         'Your deny rules cover these paths, and a route they do not name reached them: a deny rule names a tool, not a',
         'file. agentwhy init --refuse refuses a shell command that names one of these paths or searches through it. A',
         'path built at run time still passes; only a boundary below the agent - file permissions, a sandbox - closes',
         'every route.',
-    ],
-    default: (digest) => {
+    ]),
+    default: (digest, command) => {
         const patterns = [...new Set(digest.openRoutes.flatMap((route) => (route.pattern === undefined ? [] : [route.pattern])))];
         return [
             'No deny rules were read, so the built-in default decided what is protected, and nothing refused these calls.',
             'To have Claude Code refuse file tools on them, add to "permissions.deny" in .claude/settings.json:',
             ...patterns.map((pattern) => `${' '.repeat(INDENT)}"Read(${pattern})"`),
-            'then read sessions under it: --settings .claude/settings.json. A shell command still passes a Read rule;',
-            'agentwhy init --refuse covers a command line that names the path.',
+            ...namedIn(command, [
+                'then read sessions under it: --settings .claude/settings.json. A shell command still passes a Read rule;',
+                'agentwhy init --refuse covers a command line that names the path.',
+            ]),
         ];
     },
     file: () => [
@@ -54,14 +72,20 @@ const ORDER = ['rotate', 'template', 'guard', 'unknown', 'route', 'result'];
 export class TextDigestRenderer {
     #view;
     #colour;
-    /** Colour is decided in the shell and handed here, as the report's is (`findings-worth-reading` R15). */
+    #command;
+    /**
+     * Colour is decided in the shell and handed here, as the report's is (`findings-worth-reading` R15), and so is how this
+     * person types agentwhy (R15b): absent, an installed `agentwhy`.
+     */
     constructor(view, options = {}) {
         this.#view = view;
         this.#colour = options.colour === true;
+        this.#command = options.command ?? INSTALLED_COMMAND;
     }
     render(digest) {
-        const lines = this.#view === 'full' ? full(digest) : this.#view === 'counts' ? counts(digest) : brief(digest);
-        return `${(this.#colour ? colourise(lines) : lines).join('\n')}\n`;
+        const command = this.#command;
+        const lines = this.#view === 'full' ? full(digest, command) : this.#view === 'counts' ? counts(digest, command) : brief(digest, command);
+        return `${(this.#colour ? colourise(lines, command) : lines).join('\n')}\n`;
     }
 }
 /**
@@ -69,8 +93,8 @@ export class TextDigestRenderer {
  * rest is. A file reached, seen in a result and carrying a value is **one** line, not three - the sections of the full
  * view describe the same handful of files, and reading them as separate findings is how a short answer became a wall.
  */
-function brief(digest) {
-    const heading = headingOf(digest);
+function brief(digest, command) {
+    const heading = headingOf(digest, command);
     if (heading !== undefined)
         return heading;
     const rows = briefRows(digest);
@@ -81,7 +105,7 @@ function brief(digest) {
                 : `Nothing to act on: ${read(digest)}${under(digest)}, and no protected file was reached.`,
             ...unreadableLines(digest),
             ...stoppedSentences(digest),
-            ...markLines(digest),
+            ...markLines(digest, command),
         ];
     }
     const shown = rows.slice(0, BRIEF_ROWS);
@@ -98,11 +122,11 @@ function brief(digest) {
         ...(digest.mentions === 0
             ? []
             : [`${' '.repeat(INDENT)}${plural(digest.mentions, 'path was', 'paths were')} named in text a call carried, which opens no file; not counted`]),
-        ...markLines(digest, INDENT),
+        ...markLines(digest, command, INDENT),
         '',
-        'What each line means, and what to do:  agentwhy check --full',
-        'Dealt with one:                        agentwhy check --mark rotated <path>',
-        `Session by session, in the browser:    agentwhy start --since ${digest.asked}`,
+        `What each line means, and what to do:  ${command} check --full${rangeFlag(digest.asked)}`,
+        `Dealt with one:                        ${command} check --mark rotated <path>${rangeFlag(digest.asked)}`,
+        `Session by session, in the browser:    ${command} start --since ${digest.asked}`,
     ];
 }
 /** One row per file, strongest first: a value seen beats an unknown outcome, which beats a route, which beats a result. */
@@ -133,8 +157,8 @@ function briefRows(digest) {
         add('result', file.path, 'printed by a search, no call named it', file.sessions);
     return [...rows.values()].sort((a, b) => ORDER.indexOf(a.label) - ORDER.indexOf(b.label) || b.sessions - a.sessions);
 }
-function full(digest) {
-    const heading = headingOf(digest);
+function full(digest, command) {
+    const heading = headingOf(digest, command);
     if (heading !== undefined)
         return heading;
     const unreadable = unreadableLines(digest);
@@ -146,7 +170,7 @@ function full(digest) {
                 : `Nothing to act on: ${read(digest)}${under(digest)}, and no protected file was reached.`,
             ...unreadable,
             ...refused,
-            ...markLines(digest),
+            ...markLines(digest, command),
         ];
     }
     return [
@@ -157,11 +181,13 @@ function full(digest) {
             'transcripts on this machine. Rotating the value is the only step that undoes that. A file named as a template is',
             'marked: it is meant to be committed, so the question there is whether the value in it is real.',
         ], table(digest.rotate.map((entry) => [entry.path, `${entry.template === true ? 'template · ' : ''}${inSessions(entry.sessions)}`]), INDENT)),
-        ...section(digest.openRoutes.length > 0, 'Open routes', ['These protected paths were reached, and nothing refused the call.'], [...routeRows(digest.openRoutes), '', ...OPEN_ROUTE_ADVICE[digest.policyKind](digest)]),
+        ...section(digest.openRoutes.length > 0, 'Open routes', ['These protected paths were reached, and nothing refused the call.'], [...routeRows(digest.openRoutes), '', ...OPEN_ROUTE_ADVICE[digest.policyKind](digest, command)]),
         ...section(digest.onlyInResults.length > 0, 'Seen only in results', [
             'No call named these paths: they appeared in what a command printed, as a recursive search prints them.',
-            'agentwhy init --refuse refuses a grep -r or rg that would read one; a boundary below the agent closes',
-            'every route.',
+            ...namedIn(command, [
+                'agentwhy init --refuse refuses a grep -r or rg that would read one; a boundary below the agent closes',
+                'every route.',
+            ]),
         ], pathRows(digest.onlyInResults)),
         ...section((digest.guardChanged ?? []).length > 0, 'Protection changed', [
             'An agent changed these files, which hold what protects your files - a deny rule, the hook that runs refuse, a Track',
@@ -178,17 +204,17 @@ function full(digest) {
             'session shows them, and says the tool was not recognised.',
         ], []),
         ...(refused.length === 0 ? [] : ['', ...refused]),
-        ...(markLines(digest).length === 0 ? [] : ['', ...markLines(digest)]),
+        ...(markLines(digest, command).length === 0 ? [] : ['', ...markLines(digest, command)]),
         '',
-        `Each session in detail: agentwhy start --since ${digest.asked}`,
-        'Dealt with a file:      agentwhy check --mark rotated <path>   (not-secret for a template)',
+        `Each session in detail: ${command} start --since ${digest.asked}`,
+        `Dealt with a file:      ${command} check --mark rotated <path>${rangeFlag(digest.asked)}   (not-secret for a template)`,
     ];
 }
 /**
  * The digest as one line of counts, and where the detail is (R17). "Nothing to act on" is said only of sessions that
  * were read: a range whose sessions all failed is not a clean range (R15). Found by a review.
  */
-function counts(digest) {
+function counts(digest, command) {
     const unreadable = unreadableLines(digest, 'in this range', 'here');
     if (digest.sessionsRead === 0) {
         return digest.sessionsUnreadable === 0 ? ['No session was active in this range.'] : unreadable;
@@ -208,14 +234,14 @@ function counts(digest) {
         ...(digest.unknown.length === 0 ? [] : [`${plural(digest.unknown.length, 'path', 'paths')} with an unknown outcome`]),
         ...(digest.secretShapes.length === 0 ? [] : [`${plural(digest.secretShapes.reduce((sum, shape) => sum + shape.count, 0), 'key shape', 'key shapes')}`]),
     ];
-    return [`To act on: ${parts.join(' · ')}`, ...held, ...done, ...unreadable, `What to do: agentwhy check --since ${digest.asked}`];
+    return [`To act on: ${parts.join(' · ')}`, ...held, ...done, ...unreadable, `What to do: ${command} check --since ${digest.asked}`];
 }
 /** The answers that are the whole output: an empty range, and a range in which nothing could be read. */
-function headingOf(digest) {
+function headingOf(digest, command) {
     if (digest.sessionsRead === 0 && digest.sessionsUnreadable === 0) {
         return [
             `No session of this project was active since ${digest.asked}, so there is nothing to check.`,
-            'To look further back: agentwhy check --since 30d',
+            `To look further back: ${command} check --since 30d`,
         ];
     }
     // Every session in range failed: nothing was read, so nothing can be called clear.
@@ -276,7 +302,7 @@ function routeRows(routes) {
 }
 const RESULT_WORDS = { rotated: 'rotated', 'not-secret': 'not a real secret', handled: 'handled', 'not-private': 'not private' };
 /** What the person's marks did to this range, said once, and where the record is shown (R35, R36). */
-function markLines(digest, indent = 0) {
+function markLines(digest, command, indent = 0) {
     const marks = digest.marks;
     if (marks === undefined)
         return [];
@@ -284,7 +310,7 @@ function markLines(digest, indent = 0) {
     return [
         ...(marks.done === 0
             ? []
-            : [`${pad}${plural(marks.done, 'file was', 'files were')} marked done and not reached since; History: agentwhy start --since ${digest.asked}`]),
+            : [`${pad}${plural(marks.done, 'file was', 'files were')} marked done and not reached since; History: ${command} start --since ${digest.asked}`]),
         ...(marks.unreadable ? [`${pad}the record of marks could not be read, so nothing marked was left out`] : []),
     ];
 }
@@ -324,7 +350,7 @@ const LABEL_HUE = {
  * back exactly what was written without it. Each rule paints one part of a line and never inside another's, so no
  * escape is ever nested in another.
  */
-function colourise(lines) {
+function colourise(lines, command) {
     return lines.map((line) => {
         // The tool's own name, in the colour that marks the tool and never an outcome.
         const named = /^agentwhy(?: check)? [·-] /.exec(line);
@@ -353,9 +379,8 @@ function colourise(lines) {
             return `${indent}${paint(label, LABEL_HUE[label] ?? 'bold')}${line.slice(indent.length + label.length)}`;
         }
         // Where the rest is: the words are the question, the command is the answer to copy.
-        const command = /^(.*?:)( +)(agentwhy .*)$/.exec(line);
-        if (command !== null) {
-            const [, words = '', gap = '', rest = ''] = command;
+        const [, words = '', gap = '', rest = ''] = /^(.*?:)( +)(.*)$/.exec(line) ?? [];
+        if (rest.startsWith(`${command} `)) {
             return `${paint(words, 'dim')}${gap}${paint(rest, 'bold')}`;
         }
         return line;

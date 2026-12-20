@@ -3,6 +3,8 @@
 import { parseArgs } from 'node:util';
 import { parseSince } from '../../core/session-filter.js';
 import { isMarkResult, MARK_RESULTS } from '../../ports/mark-store.js';
+import { DEFAULT_RANGE, rangeFlag } from '../../report/check/check-range.js';
+import { INSTALLED_COMMAND } from '../../shared/typed-invocation.js';
 import { EXIT_CODE } from '../exit-codes.js';
 export const CHECK_USAGE = `Usage: agentwhy check [--since <span | date>] [--full] [--policy <file> | --settings <file>]
                      [--share] [--fail-on rotate|any]
@@ -66,8 +68,8 @@ const EXIT_CODE_BY_OUTCOME = {
  * RB7: what `--mark` and `--unmark` say when an AI ran them - nothing was marked and why, where the person marks it, and
  * to the AI, what to do instead. A gate the AI was stopped by is never passed by the AI's own word.
  */
-function markedByAnAi(flag) {
-    return (`Nothing was ${flag === '--mark' ? 'marked' : 'unmarked'}: agentwhy check ${flag} is your own word about a file, and this ` +
+function markedByAnAi(flag, command) {
+    return (`Nothing was ${flag === '--mark' ? 'marked' : 'unmarked'}: ${command} check ${flag} is your own word about a file, and this ` +
         `command was run by your AI, not typed in a terminal.\n` +
         `Do it yourself, on agentwhy's page or in your own terminal. To the AI: tell the person what the check found, ` +
         `and do not try another way.\n`);
@@ -80,6 +82,9 @@ export class CheckCliCommand {
     constructor(dependencies) {
         this.#dependencies = dependencies;
     }
+    #typed() {
+        return this.#dependencies.typed?.() ?? Promise.resolve(INSTALLED_COMMAND);
+    }
     async execute(args) {
         let values;
         let positionals;
@@ -87,7 +92,7 @@ export class CheckCliCommand {
             ({ values, positionals } = parseArgs({
                 args: [...args],
                 options: {
-                    since: { type: 'string', default: '7d' },
+                    since: { type: 'string', default: DEFAULT_RANGE },
                     full: { type: 'boolean', default: false },
                     policy: { type: 'string' },
                     settings: { type: 'string' },
@@ -120,7 +125,7 @@ export class CheckCliCommand {
                 return usageError('--unmark takes one path and nothing else');
             }
             if (this.#dependencies.runByAnAi === true)
-                return { kind: 'completed', output: markedByAnAi('--unmark'), exitCode: EXIT_CODE_BY_OUTCOME['mark-refused'] };
+                return { kind: 'completed', output: markedByAnAi('--unmark', await this.#typed()), exitCode: EXIT_CODE_BY_OUTCOME['mark-refused'] };
             const result = await this.#dependencies.check.unmark({ path: values.unmark });
             return { kind: 'completed', output: result.output, exitCode: EXIT_CODE_BY_OUTCOME[result.outcome] };
         }
@@ -133,8 +138,10 @@ export class CheckCliCommand {
         else {
             if (!isMarkResult(values.mark))
                 return usageError(`--mark is ${MARK_RESULTS.join(', ')}`);
-            if (positionals.length !== 1)
-                return usageError('--mark takes one path: agentwhy check --mark rotated <path>');
+            if (positionals.length !== 1) {
+                const range = 'error' in parseSince(values.since, this.#dependencies.now) ? '' : rangeFlag(values.since);
+                return usageError(`--mark takes one path: ${await this.#typed()} check --mark rotated <path>${range}`);
+            }
             if (values.full || values.share)
                 return usageError('--mark is not given with --full or --share');
         }
@@ -143,7 +150,7 @@ export class CheckCliCommand {
             return usageError(since.error);
         if (isMarkResult(values.mark)) {
             if (this.#dependencies.runByAnAi === true)
-                return { kind: 'completed', output: markedByAnAi('--mark'), exitCode: EXIT_CODE_BY_OUTCOME['mark-refused'] };
+                return { kind: 'completed', output: markedByAnAi('--mark', await this.#typed()), exitCode: EXIT_CODE_BY_OUTCOME['mark-refused'] };
             const result = await this.#dependencies.check.mark({
                 since,
                 path: positionals[0] ?? '',

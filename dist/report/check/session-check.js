@@ -10,6 +10,7 @@ import { actionsAfterMarks, marksInRange, standingMarks } from './marks.js';
 import { nothingSavedHere } from '../nothing-saved-here.js';
 import { goneChecks } from '../gone-checks.js';
 import { PACKAGE } from '../../shared/package-name.js';
+import { INSTALLED_COMMAND } from '../../shared/typed-invocation.js';
 /** Each report is run for its actions; the text it also renders is discarded, so this only has to be a valid width. */
 const DISCARDED_WIDTH = 100;
 /** WR10: each file of the person's own whose check runs a copy that is gone, as a terminal names it. */
@@ -68,7 +69,7 @@ export class SessionCheck {
                 ? {}
                 : { marks: { done, reopened: reopened.map(({ path, result, at }) => ({ path, result, at })), unreadable: reading.failed } }),
         });
-        return { outcome: 'checked', output: this.#dependencies.createRenderer(options).render(digest), asks: asksOf(digest) };
+        return { outcome: 'checked', output: this.#dependencies.createRenderer(options, await this.#typed()).render(digest), asks: asksOf(digest) };
     }
     async mark(options) {
         // A note that cannot be recorded is said before a single session is read.
@@ -80,10 +81,15 @@ export class SessionCheck {
         if ('answer' in analysis)
             return analysis.answer;
         const lines = checkOf(analysis.sessions.map((session) => ({ name: session.summary.id, actions: session.actions }))).rows;
-        return recordMark(this.#dependencies.marks, lines, options, { asked: options.since.asked, now: this.#dependencies.now });
+        return recordMark(this.#dependencies.marks, lines, options, {
+            asked: options.since.asked, now: this.#dependencies.now, command: await this.#typed(),
+        });
     }
     async unmark(options) {
         return recordUnmark(this.#dependencies.marks, options.path, this.#dependencies.now);
+    }
+    #typed() {
+        return this.#dependencies.typed?.() ?? Promise.resolve(INSTALLED_COMMAND);
     }
     async #analyse(options, share) {
         const { catalogue, report, files, workingDirectory } = this.#dependencies;
@@ -92,16 +98,18 @@ export class SessionCheck {
             return { answer: { outcome: 'policy-refused', output: policyRefusal(chosen.errors) } };
         const listing = await catalogue.list(workingDirectory);
         if (!listing.found && noStoreAnywhere(listing)) {
-            const ways = 'use Claude Code here, then run agentwhy check again - or run agentwhy init now, to be protected before there is history to check.';
-            return { answer: { outcome: 'no-sessions', output: nothingSavedHere('Claude Code', listing.directory, ways) } };
+            const command = await this.#typed();
+            const ways = `use Claude Code here, then run ${command} check again - or run ${command} init now, to be protected before there is history to check.`;
+            return { answer: { outcome: 'no-sessions', output: nothingSavedHere('Claude Code', listing.directory, ways, command) } };
         }
         if (!listing.found || listing.sessions.length === 0) {
+            const command = await this.#typed();
             return {
                 answer: {
                     outcome: 'no-sessions',
                     output: `No sessions are stored for this directory, so there is nothing to check.\nLooked in ${listing.directory}\n` +
                         `agentwhy reads sessions Claude Code already keeps, so either this directory has not been used with Claude Code yet, or it is not the one being worked in.\n` +
-                        `Use Claude Code here, then run agentwhy check again - or run agentwhy init now, to be protected before there is history to check.\n`,
+                        `Use Claude Code here, then run ${command} check again - or run ${command} init now, to be protected before there is history to check.\n`,
                 },
             };
         }

@@ -162,6 +162,7 @@ import { OnboardingRenderer } from './report/start/onboarding/onboarding-rendere
 import { NodeFileSystem } from './infrastructure/node-file-system.js';
 import { realDirectory } from './infrastructure/real-directory.js';
 import { NodeAgentwhyCopier } from './infrastructure/node-agentwhy-copier.js';
+import { typedInvocation } from './shared/typed-invocation.js';
 import { NodeAgentwhyInvocation } from './infrastructure/node-agentwhy-invocation.js';
 import { NodeLocalServer } from './infrastructure/node-local-server.js';
 import { NodeTextInput } from './infrastructure/node-text-input.js';
@@ -633,13 +634,16 @@ export function createCommandRouter(environment) {
         temporaryDirectory: environment.temporaryDirectory,
         now: environment.now,
     });
+    // `worth-running-every-day` R15b: what `check` says to type next, as the person running it can type it.
+    const typed = async () => typedInvocation(await invocation.published());
     const check = new SessionCheck({
         catalogue: claudeCatalogue,
         report,
         files,
         tell,
         home: environment.home,
-        createRenderer: (options) => new TextDigestRenderer(options.full ? 'full' : 'brief', { colour: environment.colour }),
+        createRenderer: (options, command) => new TextDigestRenderer(options.full ? 'full' : 'brief', { colour: environment.colour, command }),
+        typed,
         marks,
         workingDirectory: environment.workingDirectory,
         now: environment.now,
@@ -770,7 +774,7 @@ export function createCommandRouter(environment) {
         },
     });
     // RB7: a mark is the person's own word, so the command knows whether an AI ran it.
-    const check_ = new CheckCliCommand({ check, now: environment.now, runByAnAi: runByAnAi(environment.variables, environment.inputIsTerminal) });
+    const check_ = new CheckCliCommand({ check, now: environment.now, runByAnAi: runByAnAi(environment.variables, environment.inputIsTerminal), typed });
     const setupChooser = new ClackChooser(environment.input, environment.output, setupBanner);
     const init_ = new InitCliCommand(new CopilotMirror({
         setup: withCodexCard(new CodexMirror({

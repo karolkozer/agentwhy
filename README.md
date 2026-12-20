@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/karolkozer/agentwhy/v0.11.5/docs/lockup-dark.svg">
-    <img src="https://raw.githubusercontent.com/karolkozer/agentwhy/v0.11.5/docs/lockup-light.svg" alt="agentwhy" width="300">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/karolkozer/agentwhy/v0.11.6/docs/lockup-dark.svg">
+    <img src="https://raw.githubusercontent.com/karolkozer/agentwhy/v0.11.6/docs/lockup-light.svg" alt="agentwhy" width="300">
   </picture>
 </p>
 
@@ -29,7 +29,7 @@ opened.
   <a href="https://www.npmjs.com/package/@agentwhy/cli"><img src="https://img.shields.io/npm/v/@agentwhy/cli" alt="npm version"></a>
   <a href="https://github.com/karolkozer/agentwhy/actions/workflows/ci.yml"><img src="https://github.com/karolkozer/agentwhy/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="#check-it-yourself"><img src="https://img.shields.io/badge/npm-provenance-brightgreen" alt="Published with npm provenance"></a>
-  <a href="https://github.com/karolkozer/agentwhy/blob/v0.11.5/LICENSE"><img src="https://img.shields.io/npm/l/@agentwhy/cli" alt="License: Apache 2.0"></a>
+  <a href="https://github.com/karolkozer/agentwhy/blob/v0.11.6/LICENSE"><img src="https://img.shields.io/npm/l/@agentwhy/cli" alt="License: Apache 2.0"></a>
 </p>
 
 ## Start
@@ -46,16 +46,16 @@ it. From then on, in Claude Code and Codex, it refuses the obvious attempts to r
 
 > **This is not a sandbox.** agentwhy stops the obvious routes, such as `cat .env`, or a `grep -r` over a folder that
 > holds a file you block. A script your AI writes, a path it builds while running, or a file tool from an MCP server can
-> still get through. The report can miss a read too: [what it finds and what it misses](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/detection.md).
+> still get through. The report can miss a read too: [what it finds and what it misses](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/detection.md).
 
 <!-- The picture below is a reconstruction on made-up data. A new version replaces this one file. -->
 <p align="center">
-  <img src="https://raw.githubusercontent.com/karolkozer/agentwhy/v0.11.5/docs/screenshots/demo-v3.gif" alt="Reconstructed demo. You ask why the AI chat stopped answering. Your AI tries cat .env. agentwhy refuses the command and marks the attempt as Stopped in the report. Run npx @agentwhy/cli. Not a sandbox. Stops the obvious reads." width="820">
+  <img src="https://raw.githubusercontent.com/karolkozer/agentwhy/v0.11.6/docs/screenshots/demo-v3.gif" alt="Reconstructed demo. You ask why the AI chat stopped answering. Your AI tries cat .env. agentwhy refuses the command and marks the attempt as Stopped in the report. Run npx @agentwhy/cli. Not a sandbox. Stops the obvious reads." width="820">
 </p>
 
 **[Try the demo in your browser](https://www.agentwhy.dev/demo.html)**, on a made-up project. Or install it another way:
-[Claude Code plugin](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/install.md#claude-code-plugin), [Codex](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/install.md#codex),
-[GitHub Copilot](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/install.md#github-copilot), [Windows](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/install.md#windows).
+[Claude Code plugin](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/install.md#claude-code-plugin), [Codex](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/install.md#codex),
+[GitHub Copilot](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/install.md#github-copilot), [Windows](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/install.md#windows).
 
 <details>
 <summary>Rather not type the command? Paste a sentence to your AI.</summary>
@@ -96,24 +96,24 @@ For each private file, you choose one of two things:
 
 - **Block it.** agentwhy refuses the obvious attempts: opening the file by name, or searching the folder it is in. In
   Claude Code that covers its own file tools and shell commands; in Codex, only shell commands:
-  [how blocking works](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/reference.md#blocking). Best for API keys and bank details.
+  [how blocking works](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/reference.md#blocking). Best for API keys and bank details.
 - **Track it.** Your AI can open the file, and agentwhy tells you when it sees that happen. This is for a file the work
   needs, like the customer list your AI writes emails from.
 
 In Claude Code and Codex it tells you in the chat, at the end of a reply. In GitHub Copilot it says nothing in the chat, and
-blocking is something you turn on. After the setup you don't run agentwhy by hand: [everyday use](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/everyday-use.md).
+blocking is something you turn on. After the setup you don't run agentwhy by hand: [everyday use](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/everyday-use.md).
 
 The report reads your AI's saved conversations, helpers included. It says which private files it found opened, with which
 command, and which keys to change. Key values are taken out before the report is built.
 
-![Step by step: your AI gave work to a helper, a rule stopped the helper from opening .env twice, and its third try read the file](https://raw.githubusercontent.com/karolkozer/agentwhy/v0.11.5/docs/screenshots/step-by-step.png)
+![Step by step: your AI gave work to a helper, a rule stopped the helper from opening .env twice, and its third try read the file](https://raw.githubusercontent.com/karolkozer/agentwhy/v0.11.6/docs/screenshots/step-by-step.png)
 
 In this made-up project, a rule stopped the helper twice. On the third try it read the file another way.
 
 In Claude Code and Codex, agentwhy also knows the keys of common services by their format. It can stop a message you paste
 such a key into. In a project you set up on the page, it also hides such a key in what your AI reads: in files and shell
 output in Claude Code, in shell output in Codex. agentwhy does not change your file. A key it doesn't recognise gets
-through: [what that covers and what it misses](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/reference.md#keys-in-the-chat).
+through: [what that covers and what it misses](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/reference.md#keys-in-the-chat).
 
 If it showed you something you didn't know, [a star](https://github.com/karolkozer/agentwhy) helps the next person find it.
 
@@ -123,7 +123,7 @@ If it showed you something you didn't know, [a star](https://github.com/karolkoz
 Yes, if you build with Claude Code or Codex on a Mac, in a terminal, in VS Code or in their desktop apps. GitHub Copilot
 works on a Mac too, with blocking as something you turn on. Windows is early and not measured yet. It doesn't work with
 Cursor's own AI, Windsurf or an AI chat in your browser. Codex and Copilot write down less than Claude Code does, so their
-reports answer fewer questions: [each AI](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/reference.md#each-ai).
+reports answer fewer questions: [each AI](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/reference.md#each-ai).
 
 **Can't I just tell my AI not to open those files?**
 You can, and it is worth doing. But a rule in your AI's instructions is a request. A helper starts from its task, not from
@@ -133,7 +133,7 @@ your conversation, so your rule may never reach it. A search can also print a ke
 No. An install script runs as the package manager's own step, so agentwhy never sees what it does. In a Claude Code
 conversation, the report can show the install and the web page your AI read before it. npm 11.16 and later has a setting
 for such scripts: `strict-allow-scripts=true` in the project's `.npmrc`. npm 10.9.9, which comes with Node 22, doesn't
-know it and runs the script without a warning: [which versions I tested](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/reference.md#what-it-does-not-do).
+know it and runs the script without a warning: [which versions I tested](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/reference.md#what-it-does-not-do).
 
 **It found something. What do I do now?**
 Change the keys in the file it names. For each key, sign in to the service it belongs to, create a new key, put it where
@@ -153,7 +153,7 @@ this project, and changes nothing.
 
 Looking at your conversations changes nothing in your project. Blocking, the messages in your chat and hiding keys add a
 few lines to your project's settings, or to your own for [**Everything on this
-computer**](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/install.md#everything-on-this-computer), and to Codex's or Copilot's where you use them. Typed in a
+computer**](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/install.md#everything-on-this-computer), and to Codex's or Copilot's where you use them. Typed in a
 terminal, `npx @agentwhy/cli init` asks before it writes them, and *Show me the exact JSON* shows you those exact lines
 first. You can take them out at any time.
 
@@ -170,7 +170,7 @@ first. You can take them out at any time.
 
 In October 2026 I measured it on 29 scripted Claude Code sessions, which include routes it misses. Where a private file's
 value came into the conversation, it said to change the key in **14 of 18**. I wrote those sessions myself, so this is not a rate
-on real machines. [Every session, every miss and why](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/detection.md).
+on real machines. [Every session, every miss and why](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/detection.md).
 
 If agentwhy reads one of your conversations wrongly,
 [tell me](https://github.com/karolkozer/agentwhy/issues/new?template=bug_report.yml). That is how the list of tested
@@ -191,16 +191,16 @@ to [karol@agentwhy.dev](mailto:karol@agentwhy.dev). Every message is read, and m
 
 Copyright 2026 Nessprim Karol Kozer.
 
-Free and open source, under the [Apache License 2.0](https://github.com/karolkozer/agentwhy/blob/v0.11.5/LICENSE). Use it, change it and share it for any purpose, commercial
-use included. When you pass on a copy, keep the license, the copyright and [NOTICE](https://github.com/karolkozer/agentwhy/blob/v0.11.5/NOTICE) with it. The license
-does not cover the name agentwhy. The full terms are in [LICENSE](https://github.com/karolkozer/agentwhy/blob/v0.11.5/LICENSE); this summary does not replace them.
+Free and open source, under the [Apache License 2.0](https://github.com/karolkozer/agentwhy/blob/v0.11.6/LICENSE). Use it, change it and share it for any purpose, commercial
+use included. When you pass on a copy, keep the license, the copyright and [NOTICE](https://github.com/karolkozer/agentwhy/blob/v0.11.6/NOTICE) with it. The license
+does not cover the name agentwhy. The full terms are in [LICENSE](https://github.com/karolkozer/agentwhy/blob/v0.11.6/LICENSE); this summary does not replace them.
 
 ## More
 
-- [docs/install.md](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/install.md): every way to install it, what the setup asks, and rules for
-  [everything on this computer](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/install.md#everything-on-this-computer)
-- [docs/everyday-use.md](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/everyday-use.md): what it says in the chat, and how to open or update it
-- [docs/reference.md](https://github.com/karolkozer/agentwhy/blob/v0.11.5/docs/reference.md): every command and flag, a pre-commit check, the full report, each AI's details, and the limits
-- [CONTRIBUTING.md](https://github.com/karolkozer/agentwhy/blob/v0.11.5/CONTRIBUTING.md): how to work on it
-- [SECURITY.md](https://github.com/karolkozer/agentwhy/blob/v0.11.5/SECURITY.md): how to report a vulnerability
-- [THIRD_PARTY_NOTICES.md](https://github.com/karolkozer/agentwhy/blob/v0.11.5/THIRD_PARTY_NOTICES.md): bundled third-party code
+- [docs/install.md](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/install.md): every way to install it, what the setup asks, and rules for
+  [everything on this computer](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/install.md#everything-on-this-computer)
+- [docs/everyday-use.md](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/everyday-use.md): what it says in the chat, and how to open or update it
+- [docs/reference.md](https://github.com/karolkozer/agentwhy/blob/v0.11.6/docs/reference.md): every command and flag, a pre-commit check, the full report, each AI's details, and the limits
+- [CONTRIBUTING.md](https://github.com/karolkozer/agentwhy/blob/v0.11.6/CONTRIBUTING.md): how to work on it
+- [SECURITY.md](https://github.com/karolkozer/agentwhy/blob/v0.11.6/SECURITY.md): how to report a vulnerability
+- [THIRD_PARTY_NOTICES.md](https://github.com/karolkozer/agentwhy/blob/v0.11.6/THIRD_PARTY_NOTICES.md): bundled third-party code
