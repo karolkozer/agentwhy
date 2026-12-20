@@ -249,3 +249,91 @@ test('a file whose protection an agent took away is a PROTECTION line, a section
   assert.match(whole, /^Protection changed$/m);
   assert.match(whole, /took protection away/);
 });
+
+// worth-running-every-day R15b, R15c: what `check` says to type next works as typed - through npx where that is how it ran, and
+// over the range that was asked for where that is not the default one.
+const NPX = { command: 'npx @agentwhy/cli' };
+const MONTH: ActionsDigest = { ...BUSY, asked: '30d', marks: { done: 1, reopened: [], unreadable: false } };
+
+test('an installed agentwhy over the default range is told what it always was', () => {
+  for (const options of [{}, { command: 'agentwhy' }]) {
+    const short = new TextDigestRenderer('brief', options).render({ ...BUSY, marks: { done: 1, reopened: [], unreadable: false } });
+    assert.ok(short.endsWith(
+      '  1 file was marked done and not reached since; History: agentwhy start --since 7d\n\n' +
+      'What each line means, and what to do:  agentwhy check --full\n' +
+      'Dealt with one:                        agentwhy check --mark rotated <path>\n' +
+      'Session by session, in the browser:    agentwhy start --since 7d\n',
+    ), short);
+    const whole = new TextDigestRenderer('full', options).render(BUSY);
+    assert.ok(whole.endsWith(
+      '\n\nEach session in detail: agentwhy start --since 7d\n' +
+      'Dealt with a file:      agentwhy check --mark rotated <path>   (not-secret for a template)\n',
+    ), whole);
+    assert.ok(whole.includes(
+      '\nthen read sessions under it: --settings .claude/settings.json. A shell command still passes a Read rule;\n' +
+      'agentwhy init --refuse covers a command line that names the path.\n',
+    ), whole);
+    assert.ok(whole.includes(
+      '\nagentwhy init --refuse refuses a grep -r or rg that would read one; a boundary below the agent closes\nevery route.\n',
+    ), whole);
+    assert.ok(new TextDigestRenderer('full', options).render({ ...BUSY, policyKind: 'settings' }).includes(
+      '\nYour deny rules cover these paths, and a route they do not name reached them: a deny rule names a tool, not a\n' +
+      'file. agentwhy init --refuse refuses a shell command that names one of these paths or searches through it. A\n' +
+      'path built at run time still passes; only a boundary below the agent - file permissions, a sandbox - closes\n' +
+      'every route.\n',
+    ));
+    assert.equal(
+      new TextDigestRenderer('full', options).render({ ...EMPTY, sessionsRead: 0 }),
+      'No session of this project was active since 7d, so there is nothing to check.\nTo look further back: agentwhy check --since 30d\n',
+    );
+  }
+});
+
+test('a check run through npx names npx in every command it prints, in every view', () => {
+  const digests: readonly ActionsDigest[] = [
+    BUSY, MONTH, { ...BUSY, policyKind: 'settings' }, { ...BUSY, policyKind: 'file' }, { ...EMPTY, sessionsRead: 0 },
+    { ...EMPTY, marks: { done: 2, reopened: [], unreadable: false } },
+  ];
+  for (const view of ['brief', 'full'] as const) {
+    for (const digest of digests) {
+      const text = new TextDigestRenderer(view, NPX).render(digest);
+      assert.doesNotMatch(text, /agentwhy (?:check --|start|init)/, `${view}: a command that needs agentwhy installed`);
+    }
+  }
+  const short = new TextDigestRenderer('brief', NPX).render(BUSY);
+  assert.match(short, /^What each line means, and what to do: {2}npx @agentwhy\/cli check --full$/m);
+  assert.match(short, /^Dealt with one: {24}npx @agentwhy\/cli check --mark rotated <path>$/m);
+  assert.match(short, /^Session by session, in the browser: {4}npx @agentwhy\/cli start --since 7d$/m);
+  const whole = new TextDigestRenderer('full', NPX).render(BUSY);
+  assert.match(whole, /^Each session in detail: npx @agentwhy\/cli start --since 7d$/m);
+  assert.match(whole, /^Dealt with a file: {6}npx @agentwhy\/cli check --mark rotated <path> {3}\(not-secret for a template\)$/m);
+  assert.match(new TextDigestRenderer('full', NPX).render({ ...EMPTY, sessionsRead: 0 }), /^To look further back: npx @agentwhy\/cli check --since 30d$/m);
+});
+
+// A command broken over two lines is copied as half a command.
+test('the longer command keeps the prose around it inside its lines, and is never broken over two', () => {
+  for (const policyKind of ['settings', 'default'] as const) {
+    const whole = new TextDigestRenderer('full', NPX).render({ ...BUSY, policyKind });
+    assert.equal(whole.match(/npx @agentwhy\/cli init --refuse /g)?.length, 2, whole);
+    for (const line of whole.split('\n')) assert.ok(line.length <= 120, line);
+  }
+});
+
+test('the commands carry the range that was asked for, and only where it is not the default', () => {
+  const short = brief.render(MONTH);
+  assert.match(short, /^What each line means, and what to do: {2}agentwhy check --full --since 30d$/m);
+  assert.match(short, /^Dealt with one: {24}agentwhy check --mark rotated <path> --since 30d$/m);
+  assert.match(full.render(MONTH), /^Dealt with a file: {6}agentwhy check --mark rotated <path> --since 30d {3}\(not-secret for a template\)$/m);
+  assert.match(new TextDigestRenderer('brief', NPX).render(MONTH), / npx @agentwhy\/cli check --full --since 30d$/m);
+  assert.doesNotMatch(brief.render(BUSY), /--(?:full|mark rotated <path>) --since/);
+});
+
+test('a command run through npx is painted as an installed one is, and the words stay the same', () => {
+  for (const view of ['brief', 'full'] as const) {
+    const bold = (options: { readonly command?: string }) =>
+      new TextDigestRenderer(view, { ...options, colour: true }).render(BUSY).split('\n').filter((line) => /\x1b\[1m(?:agentwhy|npx) /.test(line)).length;
+    assert.ok(bold({}) > 0);
+    assert.equal(bold(NPX), bold({}), view);
+    assert.equal(new TextDigestRenderer(view, { ...NPX, colour: true }).render(BUSY).replace(ESCAPES, ''), new TextDigestRenderer(view, NPX).render(BUSY));
+  }
+});

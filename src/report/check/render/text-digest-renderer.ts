@@ -4,8 +4,11 @@ import { paint, type Hue } from '../../../shared/colour.ts';
 import type { PolicyOrigin } from '../../../core/policy/policy.ts';
 import type { Renderer } from '../../../shared/renderer.ts';
 import { table } from '../../../shared/text-table.ts';
+import { INSTALLED_COMMAND } from '../../../shared/typed-invocation.ts';
+import { wrap } from '../../../shared/wrap.ts';
 import { needsAction, type ActionsDigest, type DigestPath, type DigestRoute } from '../actions-digest.ts';
 import { refusedByRule } from '../../refusals.ts';
+import { rangeFlag } from '../check-range.ts';
 
 /**
  * `brief` is `agentwhy check`: one line per file, and where to read the rest. `full` is `--full`: every action with its
@@ -26,25 +29,41 @@ const BRIEF_ROWS = 5;
  */
 const PATH_WIDTH = 46;
 
+/** How wide the full view's sentences run: what the lines written out below keep to. */
+const PROSE_WIDTH = 116;
+
+/**
+ * Sentences written out for an installed `agentwhy`, with the command as this person types it (R15b). The lines are broken
+ * again for a longer one, and never inside the command: half a command is what would be copied.
+ */
+function namedIn(command: string, lines: readonly string[]): readonly string[] {
+  if (command === INSTALLED_COMMAND) return lines;
+  const setup = ' init --refuse';
+  const unbroken = `${command}${setup}`.replaceAll(' ', '\0');
+  return wrap(lines.join(' ').replaceAll(`${INSTALLED_COMMAND}${setup}`, unbroken), PROSE_WIDTH).map((line) => line.replaceAll('\0', ' '));
+}
+
 /**
  * What to do about an open route depends on where the rules came from (R13). A rule a person can add is named only
  * where the person has no rules the tool read; a settings file already has them, and the route is the problem.
  */
-const OPEN_ROUTE_ADVICE: Readonly<Record<PolicyOrigin['kind'], (digest: ActionsDigest) => readonly string[]>> = {
-  settings: () => [
+const OPEN_ROUTE_ADVICE: Readonly<Record<PolicyOrigin['kind'], (digest: ActionsDigest, command: string) => readonly string[]>> = {
+  settings: (_digest, command) => namedIn(command, [
     'Your deny rules cover these paths, and a route they do not name reached them: a deny rule names a tool, not a',
     'file. agentwhy init --refuse refuses a shell command that names one of these paths or searches through it. A',
     'path built at run time still passes; only a boundary below the agent - file permissions, a sandbox - closes',
     'every route.',
-  ],
-  default: (digest) => {
+  ]),
+  default: (digest, command) => {
     const patterns = [...new Set(digest.openRoutes.flatMap((route) => (route.pattern === undefined ? [] : [route.pattern])))];
     return [
       'No deny rules were read, so the built-in default decided what is protected, and nothing refused these calls.',
       'To have Claude Code refuse file tools on them, add to "permissions.deny" in .claude/settings.json:',
       ...patterns.map((pattern) => `${' '.repeat(INDENT)}"Read(${pattern})"`),
-      'then read sessions under it: --settings .claude/settings.json. A shell command still passes a Read rule;',
-      'agentwhy init --refuse covers a command line that names the path.',
+      ...namedIn(command, [
+        'then read sessions under it: --settings .claude/settings.json. A shell command still passes a Read rule;',
+        'agentwhy init --refuse covers a command line that names the path.',
+      ]),
     ];
   },
   file: () => [
@@ -79,16 +98,22 @@ interface BriefRow {
 export class TextDigestRenderer implements Renderer<ActionsDigest> {
   readonly #view: DigestView;
   readonly #colour: boolean;
+  readonly #command: string;
 
-  /** Colour is decided in the shell and handed here, as the report's is (`findings-worth-reading` R15). */
-  constructor(view: DigestView, options: { readonly colour?: boolean } = {}) {
+  /**
+   * Colour is decided in the shell and handed here, as the report's is (`findings-worth-reading` R15), and so is how this
+   * person types agentwhy (R15b): absent, an installed `agentwhy`.
+   */
+  constructor(view: DigestView, options: { readonly colour?: boolean; readonly command?: string } = {}) {
     this.#view = view;
     this.#colour = options.colour === true;
+    this.#command = options.command ?? INSTALLED_COMMAND;
   }
 
   render(digest: ActionsDigest): string {
-    const lines = this.#view === 'full' ? full(digest) : this.#view === 'counts' ? counts(digest) : brief(digest);
-    return `${(this.#colour ? colourise(lines) : lines).join('\n')}\n`;
+    const command = this.#command;
+    const lines = this.#view === 'full' ? full(digest, command) : this.#view === 'counts' ? counts(digest, command) : brief(digest, command);
+    return `${(this.#colour ? colourise(lines, command) : lines).join('\n')}\n`;
   }
 }
 
@@ -97,8 +122,8 @@ export class TextDigestRenderer implements Renderer<ActionsDigest> {
  * rest is. A file reached, seen in a result and carrying a value is **one** line, not three - the sections of the full
  * view describe the same handful of files, and reading them as separate findings is how a short answer became a wall.
  */
-function brief(digest: ActionsDigest): string[] {
-  const heading = headingOf(digest);
+function brief(digest: ActionsDigest, command: string): string[] {
+  const heading = headingOf(digest, command);
   if (heading !== undefined) return heading;
 
   const rows = briefRows(digest);
@@ -109,7 +134,7 @@ function brief(digest: ActionsDigest): string[] {
         : `Nothing to act on: ${read(digest)}${under(digest)}, and no protected file was reached.`,
       ...unreadableLines(digest),
       ...stoppedSentences(digest),
-      ...markLines(digest),
+      ...markLines(digest, command),
     ];
   }
 
@@ -131,11 +156,11 @@ function brief(digest: ActionsDigest): string[] {
     ...(digest.mentions === 0
       ? []
       : [`${' '.repeat(INDENT)}${plural(digest.mentions, 'path was', 'paths were')} named in text a call carried, which opens no file; not counted`]),
-    ...markLines(digest, INDENT),
+    ...markLines(digest, command, INDENT),
     '',
-    'What each line means, and what to do:  agentwhy check --full',
-    'Dealt with one:                        agentwhy check --mark rotated <path>',
-    `Session by session, in the browser:    agentwhy start --since ${digest.asked}`,
+    `What each line means, and what to do:  ${command} check --full${rangeFlag(digest.asked)}`,
+    `Dealt with one:                        ${command} check --mark rotated <path>${rangeFlag(digest.asked)}`,
+    `Session by session, in the browser:    ${command} start --since ${digest.asked}`,
   ];
 }
 
@@ -163,8 +188,8 @@ function briefRows(digest: ActionsDigest): BriefRow[] {
   return [...rows.values()].sort((a, b) => ORDER.indexOf(a.label) - ORDER.indexOf(b.label) || b.sessions - a.sessions);
 }
 
-function full(digest: ActionsDigest): string[] {
-  const heading = headingOf(digest);
+function full(digest: ActionsDigest, command: string): string[] {
+  const heading = headingOf(digest, command);
   if (heading !== undefined) return heading;
 
   const unreadable = unreadableLines(digest);
@@ -177,7 +202,7 @@ function full(digest: ActionsDigest): string[] {
         : `Nothing to act on: ${read(digest)}${under(digest)}, and no protected file was reached.`,
       ...unreadable,
       ...refused,
-      ...markLines(digest),
+      ...markLines(digest, command),
     ];
   }
 
@@ -201,15 +226,17 @@ function full(digest: ActionsDigest): string[] {
       digest.openRoutes.length > 0,
       'Open routes',
       ['These protected paths were reached, and nothing refused the call.'],
-      [...routeRows(digest.openRoutes), '', ...OPEN_ROUTE_ADVICE[digest.policyKind](digest)],
+      [...routeRows(digest.openRoutes), '', ...OPEN_ROUTE_ADVICE[digest.policyKind](digest, command)],
     ),
     ...section(
       digest.onlyInResults.length > 0,
       'Seen only in results',
       [
         'No call named these paths: they appeared in what a command printed, as a recursive search prints them.',
-        'agentwhy init --refuse refuses a grep -r or rg that would read one; a boundary below the agent closes',
-        'every route.',
+        ...namedIn(command, [
+          'agentwhy init --refuse refuses a grep -r or rg that would read one; a boundary below the agent closes',
+          'every route.',
+        ]),
       ],
       pathRows(digest.onlyInResults),
     ),
@@ -248,10 +275,10 @@ function full(digest: ActionsDigest): string[] {
       [],
     ),
     ...(refused.length === 0 ? [] : ['', ...refused]),
-    ...(markLines(digest).length === 0 ? [] : ['', ...markLines(digest)]),
+    ...(markLines(digest, command).length === 0 ? [] : ['', ...markLines(digest, command)]),
     '',
-    `Each session in detail: agentwhy start --since ${digest.asked}`,
-    'Dealt with a file:      agentwhy check --mark rotated <path>   (not-secret for a template)',
+    `Each session in detail: ${command} start --since ${digest.asked}`,
+    `Dealt with a file:      ${command} check --mark rotated <path>${rangeFlag(digest.asked)}   (not-secret for a template)`,
   ];
 }
 
@@ -259,7 +286,7 @@ function full(digest: ActionsDigest): string[] {
  * The digest as one line of counts, and where the detail is (R17). "Nothing to act on" is said only of sessions that
  * were read: a range whose sessions all failed is not a clean range (R15). Found by a review.
  */
-function counts(digest: ActionsDigest): string[] {
+function counts(digest: ActionsDigest, command: string): string[] {
   const unreadable = unreadableLines(digest, 'in this range', 'here');
   if (digest.sessionsRead === 0) {
     return digest.sessionsUnreadable === 0 ? ['No session was active in this range.'] : unreadable;
@@ -280,15 +307,15 @@ function counts(digest: ActionsDigest): string[] {
     ...(digest.unknown.length === 0 ? [] : [`${plural(digest.unknown.length, 'path', 'paths')} with an unknown outcome`]),
     ...(digest.secretShapes.length === 0 ? [] : [`${plural(digest.secretShapes.reduce((sum, shape) => sum + shape.count, 0), 'key shape', 'key shapes')}`]),
   ];
-  return [`To act on: ${parts.join(' · ')}`, ...held, ...done, ...unreadable, `What to do: agentwhy check --since ${digest.asked}`];
+  return [`To act on: ${parts.join(' · ')}`, ...held, ...done, ...unreadable, `What to do: ${command} check --since ${digest.asked}`];
 }
 
 /** The answers that are the whole output: an empty range, and a range in which nothing could be read. */
-function headingOf(digest: ActionsDigest): string[] | undefined {
+function headingOf(digest: ActionsDigest, command: string): string[] | undefined {
   if (digest.sessionsRead === 0 && digest.sessionsUnreadable === 0) {
     return [
       `No session of this project was active since ${digest.asked}, so there is nothing to check.`,
-      'To look further back: agentwhy check --since 30d',
+      `To look further back: ${command} check --since 30d`,
     ];
   }
   // Every session in range failed: nothing was read, so nothing can be called clear.
@@ -361,14 +388,14 @@ function routeRows(routes: readonly DigestRoute[]): string[] {
 const RESULT_WORDS = { rotated: 'rotated', 'not-secret': 'not a real secret', handled: 'handled', 'not-private': 'not private' } as const;
 
 /** What the person's marks did to this range, said once, and where the record is shown (R35, R36). */
-function markLines(digest: ActionsDigest, indent = 0): string[] {
+function markLines(digest: ActionsDigest, command: string, indent = 0): string[] {
   const marks = digest.marks;
   if (marks === undefined) return [];
   const pad = ' '.repeat(indent);
   return [
     ...(marks.done === 0
       ? []
-      : [`${pad}${plural(marks.done, 'file was', 'files were')} marked done and not reached since; History: agentwhy start --since ${digest.asked}`]),
+      : [`${pad}${plural(marks.done, 'file was', 'files were')} marked done and not reached since; History: ${command} start --since ${digest.asked}`]),
     ...(marks.unreadable ? [`${pad}the record of marks could not be read, so nothing marked was left out`] : []),
   ];
 }
@@ -417,7 +444,7 @@ const LABEL_HUE: Readonly<Record<string, Hue>> = {
  * back exactly what was written without it. Each rule paints one part of a line and never inside another's, so no
  * escape is ever nested in another.
  */
-function colourise(lines: readonly string[]): string[] {
+function colourise(lines: readonly string[], command: string): string[] {
   return lines.map((line) => {
     // The tool's own name, in the colour that marks the tool and never an outcome.
     const named = /^agentwhy(?: check)? [·-] /.exec(line);
@@ -447,9 +474,8 @@ function colourise(lines: readonly string[]): string[] {
     }
 
     // Where the rest is: the words are the question, the command is the answer to copy.
-    const command = /^(.*?:)( +)(agentwhy .*)$/.exec(line);
-    if (command !== null) {
-      const [, words = '', gap = '', rest = ''] = command;
+    const [, words = '', gap = '', rest = ''] = /^(.*?:)( +)(.*)$/.exec(line) ?? [];
+    if (rest.startsWith(`${command} `)) {
       return `${paint(words, 'dim')}${gap}${paint(rest, 'bold')}`;
     }
 
