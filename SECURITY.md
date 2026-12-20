@@ -5,12 +5,21 @@ most small command-line tools. Reports are welcome.
 
 ## Reporting a vulnerability
 
-Please report privately, not in a public issue:
-<https://github.com/karolkozer/agentwhy/security/advisories/new>
+Open an issue with the bug report form:
+<https://github.com/karolkozer/agentwhy/issues/new?template=bug_report.yml>
 
-Say what you found, the version (`npm ls agentwhy`, or the version on the npm page), and the steps that
-reproduce it. Do not attach a real transcript or a real secret; a small synthetic example is enough, and the
-fixtures in `tests/fixtures/synthetic/` show the shape.
+**An issue is public: anyone can read it as soon as you send it.** Please leave out real conversations,
+keys and passwords, and the paths and file names of your own computer. A small made-up example is enough (a name like `.env` in
+it is fine), and the fixtures in `tests/fixtures/synthetic/` show the shape.
+
+If a real key gets into the issue, revoke it immediately. If a password gets in, change it immediately. Editing the issue
+does not take it back: its earlier versions can still be read, and people who follow the repository may already have it in
+an email.
+
+Say what you found, the steps that reproduce it, and the version. `npm ls -g @agentwhy/cli` shows the one you installed, or
+`npm ls @agentwhy/cli` inside a project that installed it. If you run agentwhy with npx, include the exact command you ran
+and the version if you know it. Say whether the problem also happens with `npx @agentwhy/cli@latest`. If it does, include
+the version shown by `npm view @agentwhy/cli version`.
 
 I will acknowledge a report as soon as I can, tell you whether I agree it is a vulnerability, and credit you in
 the release notes unless you would rather not be named.
@@ -25,8 +34,8 @@ the release notes unless you would rather not be named.
 
 ## What does not
 
-- A secret pattern the detector does not recognise. That is a detection gap, not a vulnerability; please open a
-  normal issue with a synthetic example.
+- A secret pattern the detector does not recognise. That is a detection gap, not a vulnerability. Please report it
+  with the same form and a made-up key, never a real one.
 - Anything that needs the attacker to already control your account or your Claude Code settings.
 
 ## Supported versions

@@ -5,10 +5,12 @@ body:
   - type: markdown
     attributes:
       value: |
-        agentwhy reads Claude Code transcripts, which can hold live secrets. **Do not paste a real transcript,
-        a real secret, or a real path from your machine.** A short synthetic example is enough.
+        This issue is public. agentwhy reads your conversations with your AI, which can hold live keys. **Do not paste
+        a real conversation, a real key or password, or a path or file name from your own computer.** A small made-up example
+        is enough, and a name like `.env` in it is fine. If a real key gets into the issue, revoke it
+        immediately. If a password gets in, change it immediately. Editing the issue does not take it back.
 
-        A security problem does not belong here. Report it privately instead: see [SECURITY.md](https://github.com/karolkozer/agentwhy/blob/main/SECURITY.md).
+        Report a security problem here too. [SECURITY.md](https://github.com/karolkozer/agentwhy/blob/main/SECURITY.md) says what counts as one.
   - type: textarea
     id: what-happened
     attributes:
@@ -20,13 +22,13 @@ body:
     id: reproduce
     attributes:
       label: How to reproduce
-      description: The command, and a synthetic transcript or the fixture in `tests/fixtures/` that shows it.
+      description: The command, and a made-up conversation or the fixture in `tests/fixtures/synthetic/` that shows it.
       render: shell
   - type: input
     id: version
     attributes:
       label: agentwhy version
-      description: Run `npm ls @agentwhy/cli`, or `npx @agentwhy/cli` and note the version on the npm page.
+      description: Run `npm ls -g @agentwhy/cli` to see the one you installed, or `npm ls @agentwhy/cli` inside a project that installed it. If you use npx, include the exact command you ran and the version if you know it. Say whether the problem also happens with `npx @agentwhy/cli@latest`. If it does, include the version shown by `npm view @agentwhy/cli version`.
     validations:
       required: true
   - type: input
@@ -46,5 +48,5 @@ body:
     attributes:
       label: Nothing private in this report
       options:
-        - label: I removed secrets, real file paths and transcript content from everything above.
+        - label: I removed real conversations, keys and passwords, and the paths and file names of my own computer, from everything above.
           required: true

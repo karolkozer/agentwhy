@@ -141,3 +141,23 @@ test('a malformed mark run by an AI is a usage error, as it is for a person', as
   assert.equal((await command.execute(['--mark', 'deleted', '.env'])).kind, 'usage-error');
   assert.equal((await command.execute(['--unmark', '.env', 'extra'])).kind, 'usage-error');
 });
+
+// worth-running-every-day R15b, R15c: what the command itself says to type is typed the way it was run, over the range asked for.
+test('the words about --mark name the command as this person runs it', async () => {
+  const said = async (args: readonly string[], runByAnAi: boolean, typed?: string) => {
+    const check: CheckUseCase = {
+      run: async () => checked({}), mark: async () => ({ outcome: 'marked', output: '' }), unmark: async () => ({ outcome: 'marked', output: '' }),
+    };
+    const command = new CheckCliCommand({ check, now: NOW, runByAnAi, ...(typed === undefined ? {} : { typed: async () => typed }) });
+    const result = await command.execute(args);
+    return result.kind === 'completed' ? result.output : result.kind === 'usage-error' ? result.message : '';
+  };
+  const npx = 'npx @agentwhy/cli';
+
+  assert.match(await said(['--mark', 'rotated', '.env'], true), /^Nothing was marked: agentwhy check --mark is your own word/);
+  assert.match(await said(['--mark', 'rotated', '.env'], true, npx), /^Nothing was marked: npx @agentwhy\/cli check --mark is your own word/);
+  assert.match(await said(['--unmark', '.env'], true, npx), /^Nothing was unmarked: npx @agentwhy\/cli check --unmark is your own word/);
+  assert.equal(await said(['--mark', 'rotated'], false), '--mark takes one path: agentwhy check --mark rotated <path>');
+  assert.equal(await said(['--mark', 'rotated'], false, npx), '--mark takes one path: npx @agentwhy/cli check --mark rotated <path>');
+  assert.equal(await said(['--mark', 'rotated', '--since', '30d'], false, npx), '--mark takes one path: npx @agentwhy/cli check --mark rotated <path> --since 30d');
+});
