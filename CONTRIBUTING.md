@@ -112,8 +112,10 @@ answer given confidently is the failure mode this project is built to avoid.
 
 ## Reporting a security problem
 
-Please do not open a public issue for a vulnerability, and never attach a transcript to one. Use
-GitHub's private vulnerability reporting on this repository instead.
+Open an issue with the [bug report form](https://github.com/karolkozer/agentwhy/issues/new?template=bug_report.yml).
+An issue is public, so leave out real conversations, keys and passwords, and the paths and file names of your own computer: a
+small made-up example is enough.
+[SECURITY.md](SECURITY.md) says what counts as a vulnerability.
 
 ## Licence
 

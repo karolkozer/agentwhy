@@ -9,6 +9,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 <!-- Add unreleased changes here. -->
 
+## [0.11.6] - 2026-12-20
+
+### Fixed
+
+- **`agentwhy check` tells you commands you can type.** If you ran it with npx, it now says `npx @agentwhy/cli check --full`, not
+  `agentwhy check --full`, which works only when agentwhy is installed. After `--since 30d`, the commands it gives keep
+  `--since 30d`. Before, the one for `--mark` did not find the file it was about.
+
+### Changed
+
+- **Report a security problem in an issue.** [SECURITY.md](SECURITY.md) now leads to the bug report form on GitHub, not to private
+  reports, which are turned off. An issue is public, so use a small made-up example: no real conversations, keys or
+  passwords, and no paths or file names from your own computer.
+
+Which files agentwhy blocks did not change.
+
 ## [0.11.5] - 2026-12-18
 
 ### Changed

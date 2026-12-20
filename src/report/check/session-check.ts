@@ -17,6 +17,7 @@ import type { SessionActions } from './session-actions.ts';
 import { nothingSavedHere } from '../nothing-saved-here.ts';
 import { goneChecks, type GonePlace } from '../gone-checks.ts';
 import { PACKAGE } from '../../shared/package-name.ts';
+import { INSTALLED_COMMAND } from '../../shared/typed-invocation.ts';
 
 /** Each report is run for its actions; the text it also renders is discarded, so this only has to be a valid width. */
 const DISCARDED_WIDTH = 100;
@@ -66,7 +67,9 @@ export interface SessionCheckDependencies {
   /** Reads the policy, once, before any session is. */
   readonly files: FileReader;
   /** How the digest is written: the view is chosen per run, so one command can answer short or long. */
-  readonly createRenderer: (options: CheckOptions) => Renderer<ActionsDigest>;
+  readonly createRenderer: (options: CheckOptions, command: string) => Renderer<ActionsDigest>;
+  /** R15b: agentwhy as this person types it, for every command the answer prints. Absent, an installed `agentwhy`. */
+  readonly typed?: () => Promise<string>;
   /** The person's own record of what they did about a file (R33). */
   readonly marks: MarkStore;
   readonly workingDirectory: string;
@@ -147,7 +150,7 @@ export class SessionCheck implements CheckUseCase {
         ? {}
         : { marks: { done, reopened: reopened.map(({ path, result, at }) => ({ path, result, at })), unreadable: reading.failed } }),
     });
-    return { outcome: 'checked', output: this.#dependencies.createRenderer(options).render(digest), asks: asksOf(digest) };
+    return { outcome: 'checked', output: this.#dependencies.createRenderer(options, await this.#typed()).render(digest), asks: asksOf(digest) };
   }
 
   async mark(options: MarkOptions): Promise<CheckResult> {
@@ -159,11 +162,17 @@ export class SessionCheck implements CheckUseCase {
     const analysis = await this.#analyse(options, false);
     if ('answer' in analysis) return analysis.answer;
     const lines = checkOf(analysis.sessions.map((session) => ({ name: session.summary.id, actions: session.actions }))).rows;
-    return recordMark(this.#dependencies.marks, lines, options, { asked: options.since.asked, now: this.#dependencies.now });
+    return recordMark(this.#dependencies.marks, lines, options, {
+      asked: options.since.asked, now: this.#dependencies.now, command: await this.#typed(),
+    });
   }
 
   async unmark(options: UnmarkOptions): Promise<CheckResult> {
     return recordUnmark(this.#dependencies.marks, options.path, this.#dependencies.now);
+  }
+
+  #typed(): Promise<string> {
+    return this.#dependencies.typed?.() ?? Promise.resolve(INSTALLED_COMMAND);
   }
 
   async #analyse(options: PolicyChoice & { readonly since: Since }, share: boolean): Promise<Analysis> {
@@ -174,17 +183,19 @@ export class SessionCheck implements CheckUseCase {
 
     const listing = await catalogue.list(workingDirectory);
     if (!listing.found && noStoreAnywhere(listing)) {
-      const ways = 'use Claude Code here, then run agentwhy check again - or run agentwhy init now, to be protected before there is history to check.';
-      return { answer: { outcome: 'no-sessions', output: nothingSavedHere('Claude Code', listing.directory, ways) } };
+      const command = await this.#typed();
+      const ways = `use Claude Code here, then run ${command} check again - or run ${command} init now, to be protected before there is history to check.`;
+      return { answer: { outcome: 'no-sessions', output: nothingSavedHere('Claude Code', listing.directory, ways, command) } };
     }
     if (!listing.found || listing.sessions.length === 0) {
+      const command = await this.#typed();
       return {
         answer: {
           outcome: 'no-sessions',
           output:
             `No sessions are stored for this directory, so there is nothing to check.\nLooked in ${listing.directory}\n` +
             `agentwhy reads sessions Claude Code already keeps, so either this directory has not been used with Claude Code yet, or it is not the one being worked in.\n` +
-            `Use Claude Code here, then run agentwhy check again - or run agentwhy init now, to be protected before there is history to check.\n`,
+            `Use Claude Code here, then run ${command} check again - or run ${command} init now, to be protected before there is history to check.\n`,
         },
       };
     }

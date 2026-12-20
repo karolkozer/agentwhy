@@ -5,9 +5,15 @@ import { strict as assert } from 'node:assert';
 import { readdir, readFile, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PROJECTS_DIRECTORY, projectDirectoryName } from '../../src/adapter/claude-code/contract/projects.ts';
-import { runCli } from '../helpers/cli.ts';
+import { runCli as run, type RunOptions } from '../helpers/cli.ts';
 import { RETURNED_SECRET, returnSessionFiles } from '../helpers/return-session.ts';
 import { writeSession } from '../helpers/synthetic-session.ts';
+
+/**
+ * With no agentwhy on `PATH`, as a person runs it through npx: what `check` says to type follows from it (R15b), and a
+ * global link on the computer running the suite must not change the answer. `check-hints.test.ts` runs it both ways.
+ */
+const runCli = (args: readonly string[], options: RunOptions = {}) => run(args, { ...options, env: { PATH: '', ...options.env } });
 
 /** A project whose one stored session is the motivating case's shape, under a home of its own. */
 async function projectWithSession(t: Parameters<typeof writeSession>[0]) {
@@ -34,7 +40,7 @@ test('check names the file to rotate and the open route, never the value, and wr
   assert.match(stdout, /^agentwhy · 1 session active since 7d, read under BUILT-IN DEFAULT/);
   assert.match(stdout, /^ {2}ROTATE {2,}apps\/web\/\.env\.development {2,}a value was in an agent's context, in 1 session$/m);
   assert.match(stdout, /^ {2}REACHED {2,}apps\/web\/\.env {2,}Read, nothing refused it, in 1 session$/m);
-  assert.match(stdout, /^What each line means, and what to do: {2}agentwhy check --full$/m);
+  assert.match(stdout, /^What each line means, and what to do: {2}npx @agentwhy\/cli check --full$/m);
   assert.ok(!stdout.includes(RETURNED_SECRET), 'the value is never printed');
   assert.deepEqual(await readdir(project), before);
 });
@@ -79,8 +85,8 @@ test('check on a project with no Claude Code history yet says why, and the two w
   assert.equal(code, 0);
   // R28, amended 2026-10-01: an empty home is a computer Claude Code was never used on, or a machine that saves nothing.
   assert.match(stdout, /^No Claude Code conversations are saved where agentwhy looked: /);
-  assert.match(stdout, /^Not used yet: use Claude Code here, then run agentwhy check again - or run agentwhy init now/m);
-  assert.match(stdout, /^Running elsewhere: run agentwhy in a terminal on your own computer, in your project's folder\.$/m);
+  assert.match(stdout, /^Not used yet: use Claude Code here, then run npx @agentwhy\/cli check again - or run npx @agentwhy\/cli init now/m);
+  assert.match(stdout, /^Running elsewhere: run npx @agentwhy\/cli in a terminal on your own computer, in your project's folder\.$/m);
 });
 
 // worth-running-every-day R31-R35, R37, the way a person does it: mark from the terminal, see it leave, see it on the page.
@@ -99,7 +105,7 @@ test('a mark is kept in the home directory, takes the file out of check and into
 
   const checked = await runCli(['check'], { cwd: project, env: { HOME: home } });
   assert.doesNotMatch(checked.stdout, /ROTATE/);
-  assert.match(checked.stdout, /^ {2}1 file was marked done and not reached since; History: agentwhy start --since 7d$/m);
+  assert.match(checked.stdout, /^ {2}1 file was marked done and not reached since; History: npx @agentwhy\/cli start --since 7d$/m);
 
   const out = await realpath(await writeSession(t, {}));
   const started = await runCli(['start', '--no-open', '--out', out], { cwd: project, env: { HOME: home } });
@@ -127,7 +133,7 @@ test('a mark run by an AI records nothing, and the same mark typed by a person s
   for (const variable of ['CLAUDECODE', 'CODEX_THREAD_ID', 'COPILOT_AGENT_SESSION_ID']) {
     const byAi = await runCli(['check', '--mark', 'rotated', 'apps/web/.env.development'], { cwd: project, env: { HOME: home, [variable]: '1' } });
     assert.equal(byAi.code, 2, variable);
-    assert.match(byAi.stdout, /^Nothing was marked: agentwhy check --mark is your own word about a file/, variable);
+    assert.match(byAi.stdout, /^Nothing was marked: npx @agentwhy\/cli check --mark is your own word about a file/, variable);
   }
   await assert.rejects(readdir(join(home, '.agentwhy')), 'nothing was written');
 

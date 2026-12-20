@@ -1,7 +1,9 @@
 // Copyright 2026 Nessprim Karol Kozer
 // SPDX-License-Identifier: Apache-2.0
 import type { MarkStore } from '../../ports/mark-store.ts';
+import { INSTALLED_COMMAND } from '../../shared/typed-invocation.ts';
 import type { CheckLabel, CheckRow } from './check-lines.ts';
+import { rangeFlag } from './check-range.ts';
 import { NOTE_LIMIT, resultAllowed, standingMarks, type MarkResult } from './marks.ts';
 
 /** How many lines a refused mark offers as the ones it could have meant. */
@@ -49,13 +51,15 @@ export function noteProblem(note: string | undefined): MarkAnswer | undefined {
 /**
  * Records a mark against the lines of a check (`worth-running-every-day` R31, R35), for `check --mark` and for the
  * served page alike (R52): the same rules, the same words. `lines` name sessions by id, and are the check before marks.
+ * `command` is agentwhy as this person types it (R15b); absent, an installed one.
  */
 export async function recordMark(
   store: MarkStore,
   lines: readonly CheckRow[],
   request: MarkRequest,
-  context: { readonly asked: string; readonly now: number },
+  context: { readonly asked: string; readonly now: number; readonly command?: string },
 ): Promise<MarkAnswer> {
+  const command = context.command ?? INSTALLED_COMMAND;
   const problem = noteProblem(request.note);
   if (problem !== undefined) return problem;
   const note = request.note?.trim();
@@ -66,7 +70,7 @@ export async function recordMark(
     return refused(
       `${request.path} is not a line of the check for sessions active since ${context.asked}. Nothing was recorded.\n` +
         (names.length === 0 ? 'The check has no lines in this range.\n' : `Its lines are:\n${names.join('\n')}\n`) +
-        (lines.length > SUGGESTIONS ? `  and ${lines.length - SUGGESTIONS} more (agentwhy check --full)\n` : '') +
+        (lines.length > SUGGESTIONS ? `  and ${lines.length - SUGGESTIONS} more (${command} check --full${rangeFlag(context.asked)})\n` : '') +
         'A file reached earlier than that is marked with a wider range: --since 30d\n',
     );
   }
@@ -94,7 +98,7 @@ export async function recordMark(
     output:
       `Marked ${line.path} as ${RESULT[request.result]} on ${timeOf(context.now)}.\n` +
       `It leaves To do until a session active after this reaches the file again. Nothing checks that the key itself changed.\n` +
-      `History: agentwhy start --since ${context.asked}    Undo: agentwhy check --unmark ${quoted(line.path)}\n`,
+      `History: ${command} start --since ${context.asked}    Undo: ${command} check --unmark ${quoted(line.path)}\n`,
   };
 }
 

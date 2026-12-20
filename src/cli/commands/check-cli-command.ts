@@ -4,7 +4,9 @@ import { parseArgs } from 'node:util';
 import { parseSince } from '../../core/session-filter.ts';
 import { isMarkResult, MARK_RESULTS } from '../../ports/mark-store.ts';
 import type { DigestAsks } from '../../report/check/actions-digest.ts';
+import { DEFAULT_RANGE, rangeFlag } from '../../report/check/check-range.ts';
 import type { CheckOutcome, CheckResult, CheckUseCase } from '../../report/check/session-check.ts';
+import { INSTALLED_COMMAND } from '../../shared/typed-invocation.ts';
 import type { CliCommand, CommandResult } from '../cli-command.ts';
 import { EXIT_CODE, type ExitCode } from '../exit-codes.ts';
 
@@ -80,15 +82,17 @@ export interface CheckCommandDependencies {
    * the person's own word, so it is not taken from here. Absent, a person.
    */
   readonly runByAnAi?: boolean;
+  /** `worth-running-every-day` R15b: agentwhy as this person types it. Absent, an installed `agentwhy`. */
+  readonly typed?: () => Promise<string>;
 }
 
 /**
  * RB7: what `--mark` and `--unmark` say when an AI ran them - nothing was marked and why, where the person marks it, and
  * to the AI, what to do instead. A gate the AI was stopped by is never passed by the AI's own word.
  */
-function markedByAnAi(flag: '--mark' | '--unmark'): string {
+function markedByAnAi(flag: '--mark' | '--unmark', command: string): string {
   return (
-    `Nothing was ${flag === '--mark' ? 'marked' : 'unmarked'}: agentwhy check ${flag} is your own word about a file, and this ` +
+    `Nothing was ${flag === '--mark' ? 'marked' : 'unmarked'}: ${command} check ${flag} is your own word about a file, and this ` +
     `command was run by your AI, not typed in a terminal.\n` +
     `Do it yourself, on agentwhy's page or in your own terminal. To the AI: tell the person what the check found, ` +
     `and do not try another way.\n`
@@ -105,6 +109,10 @@ export class CheckCliCommand implements CliCommand {
     this.#dependencies = dependencies;
   }
 
+  #typed(): Promise<string> {
+    return this.#dependencies.typed?.() ?? Promise.resolve(INSTALLED_COMMAND);
+  }
+
   async execute(args: readonly string[]): Promise<CommandResult> {
     let values;
     let positionals: string[];
@@ -112,7 +120,7 @@ export class CheckCliCommand implements CliCommand {
       ({ values, positionals } = parseArgs({
         args: [...args],
         options: {
-          since: { type: 'string', default: '7d' },
+          since: { type: 'string', default: DEFAULT_RANGE },
           full: { type: 'boolean', default: false },
           policy: { type: 'string' },
           settings: { type: 'string' },
@@ -142,7 +150,7 @@ export class CheckCliCommand implements CliCommand {
       if (values.mark !== undefined || values.note !== undefined || positionals.length > 0) {
         return usageError('--unmark takes one path and nothing else');
       }
-      if (this.#dependencies.runByAnAi === true) return { kind: 'completed', output: markedByAnAi('--unmark'), exitCode: EXIT_CODE_BY_OUTCOME['mark-refused'] };
+      if (this.#dependencies.runByAnAi === true) return { kind: 'completed', output: markedByAnAi('--unmark', await this.#typed()), exitCode: EXIT_CODE_BY_OUTCOME['mark-refused'] };
       const result = await this.#dependencies.check.unmark({ path: values.unmark });
       return { kind: 'completed', output: result.output, exitCode: EXIT_CODE_BY_OUTCOME[result.outcome] };
     }
@@ -151,7 +159,10 @@ export class CheckCliCommand implements CliCommand {
       if (values.note !== undefined) return usageError('--note is given with --mark');
     } else {
       if (!isMarkResult(values.mark)) return usageError(`--mark is ${MARK_RESULTS.join(', ')}`);
-      if (positionals.length !== 1) return usageError('--mark takes one path: agentwhy check --mark rotated <path>');
+      if (positionals.length !== 1) {
+        const range = 'error' in parseSince(values.since, this.#dependencies.now) ? '' : rangeFlag(values.since);
+        return usageError(`--mark takes one path: ${await this.#typed()} check --mark rotated <path>${range}`);
+      }
       if (values.full || values.share) return usageError('--mark is not given with --full or --share');
     }
 
@@ -159,7 +170,7 @@ export class CheckCliCommand implements CliCommand {
     if ('error' in since) return usageError(since.error);
 
     if (isMarkResult(values.mark)) {
-      if (this.#dependencies.runByAnAi === true) return { kind: 'completed', output: markedByAnAi('--mark'), exitCode: EXIT_CODE_BY_OUTCOME['mark-refused'] };
+      if (this.#dependencies.runByAnAi === true) return { kind: 'completed', output: markedByAnAi('--mark', await this.#typed()), exitCode: EXIT_CODE_BY_OUTCOME['mark-refused'] };
       const result = await this.#dependencies.check.mark({
         since,
         path: positionals[0] ?? '',

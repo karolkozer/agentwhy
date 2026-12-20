@@ -36,12 +36,16 @@ const actions = (rotate: readonly { path: string; template?: boolean; keyed?: tr
   mentions: 0,
 });
 
-function checkIn(world: { readonly actionsFor: (input: string) => SessionActions; readonly marks?: MarkRecord[]; readonly failing?: boolean }) {
+function checkIn(world: {
+  readonly actionsFor: (input: string) => SessionActions; readonly marks?: MarkRecord[]; readonly failing?: boolean; readonly typed?: string; readonly listing?: SessionListing;
+}) {
   const digests: ActionsDigest[] = [];
+  const commands: string[] = [];
   const appended: MarkRecord[] = [];
   const records = world.marks ?? [];
   const check = new SessionCheck({
-    catalogue: { list: async () => LISTING },
+    catalogue: { list: async () => world.listing ?? LISTING },
+    ...(world.typed === undefined ? {} : { typed: async () => world.typed ?? '' }),
     report: {
       run: async (options) => ({
         outcome: 'complete',
@@ -58,12 +62,15 @@ function checkIn(world: { readonly actionsFor: (input: string) => SessionActions
         throw new Error('not read');
       },
     },
-    createRenderer: () => ({
-      render: (digest) => {
-        digests.push(digest);
-        return 'DIGEST\n';
-      },
-    }),
+    createRenderer: (_options, command) => {
+      commands.push(command);
+      return {
+        render: (digest) => {
+          digests.push(digest);
+          return 'DIGEST\n';
+        },
+      };
+    },
     marks: {
       read: async () => ({ records: [...records, ...appended], skipped: 0, failed: world.failing === true }),
       append: async (record) => {
@@ -75,7 +82,7 @@ function checkIn(world: { readonly actionsFor: (input: string) => SessionActions
     workingDirectory: '/work/project',
     now: NOW,
   });
-  return { check, digests, appended };
+  return { check, digests, appended, commands };
 }
 
 const bothReach = (input: string): SessionActions => actions(input.includes('old') ? [{ path: '.env' }, { path: 'b.key' }] : [{ path: 'b.key' }]);
@@ -228,4 +235,43 @@ test('check says a check whose copy is gone does not run, and how to put it back
   const gone = await run([node]);
   assert.match(gone, /^agentwhy's check does not run in this project's own settings \(\.claude\/settings\.local\.json\): the copy of agentwhy it runs is gone from your home folder, so nothing your AI does is checked\.\nPut it back: npx @agentwhy\/cli init --update\n\nDIGEST\n$/);
   assert.equal(await run([node, script]), 'DIGEST\n');
+});
+
+// worth-running-every-day R15b, R15c: what a mark answers is typed as the check was run, and finds the same files.
+test('a mark names the commands as this person runs them, over the range it was made in', async () => {
+  const many = Array.from({ length: 10 }, (_, at) => ({ path: `keys/${at}.key` }));
+  const MONTH = { since: { since: NOW - 30 * DAY, asked: '30d' } };
+  const npx = checkIn({ actionsFor: () => actions(many), typed: 'npx @agentwhy/cli' });
+  const installed = checkIn({ actionsFor: () => actions(many) });
+
+  assert.match((await installed.check.mark({ ...WEEK, path: 'nope.env', result: 'rotated' })).output, /^ {2}and 2 more \(agentwhy check --full\)$/m);
+  assert.match((await npx.check.mark({ ...WEEK, path: 'nope.env', result: 'rotated' })).output, /^ {2}and 2 more \(npx @agentwhy\/cli check --full\)$/m);
+  assert.match((await npx.check.mark({ ...MONTH, path: 'nope.env', result: 'rotated' })).output, /^ {2}and 2 more \(npx @agentwhy\/cli check --full --since 30d\)$/m);
+
+  assert.match((await installed.check.mark({ ...WEEK, path: 'keys/1.key', result: 'rotated' })).output, /^History: agentwhy start --since 7d {4}Undo: agentwhy check --unmark 'keys\/1\.key'$/m);
+  assert.match(
+    (await npx.check.mark({ ...MONTH, path: 'keys/1.key', result: 'rotated' })).output,
+    /^History: npx @agentwhy\/cli start --since 30d {4}Undo: npx @agentwhy\/cli check --unmark 'keys\/1\.key'$/m,
+  );
+});
+
+test('the digest is written with the command this person types, agentwhy where nothing says otherwise', async () => {
+  const npx = checkIn({ actionsFor: () => actions([]), typed: 'npx @agentwhy/cli' });
+  const installed = checkIn({ actionsFor: () => actions([]) });
+  await npx.check.run({ ...WEEK, share: false, full: false });
+  await installed.check.run({ ...WEEK, share: false, full: true });
+  assert.deepEqual([npx.commands, installed.commands], [['npx @agentwhy/cli'], ['agentwhy']]);
+});
+
+test('where no conversation is stored, the ways forward are typed as the check was', async () => {
+  const none: SessionListing = { ...LISTING, found: true, sessions: [] };
+  const noStore: SessionListing = { ...LISTING, found: false, sessions: [], searched: [{ provider: 'claude-code', directory: '/stored/project', found: false, store: 'missing' }] };
+  for (const listing of [none, noStore]) {
+    const answer = async (typed?: string) =>
+      (await checkIn({ actionsFor: () => actions([]), listing, ...(typed === undefined ? {} : { typed }) }).check.run({ ...WEEK, share: false, full: false })).output;
+    assert.match(await answer(), /then run agentwhy check again - or run agentwhy init now, to be protected/);
+    assert.match(await answer('npx @agentwhy/cli'), /then run npx @agentwhy\/cli check again - or run npx @agentwhy\/cli init now, to be protected/);
+    assert.doesNotMatch(await answer('npx @agentwhy/cli'), /run agentwhy/);
+    assert.equal((await answer('npx @agentwhy/cli')).replaceAll('npx @agentwhy/cli', 'agentwhy'), await answer(), 'nothing else differs');
+  }
 });
